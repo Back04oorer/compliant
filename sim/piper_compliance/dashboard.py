@@ -32,6 +32,9 @@ def public_files():
     for report in evaluations.glob('*/report.json'):
         for name in ('report.json', 'summary.csv', 'xyz_positive.png', 'xyz_negative.png', 'bias_diagnosis.png'):
             files[f'/media/evaluations/{report.parent.name}/{name}'] = report.parent / name
+    for route, name in (('/fast-grasp/', 'fast-grasp.html'), ('/fast-grasp', 'fast-grasp.html'),
+                        ('/fast-grasp/style.css', 'fast-grasp.css'), ('/fast-grasp/live.js', 'fast-grasp.js')):
+        files[route] = WEB/name
     return files
 
 
@@ -88,6 +91,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         route = urlsplit(self.path).path
+        if route == '/api/fast-grasp':
+            from sim.piper_fast_grasp.monitor import snapshot
+            try:
+                self.send_json(snapshot(ROOT))
+            except (OSError, ValueError, KeyError, TypeError):
+                self.send_json({'error': '训练记录暂不可用'}, 503)
+            return
         run = parse_qs(urlsplit(self.path).query).get('run', [None])[0]
         chart_match = re.fullmatch(r'/api/training-charts/([0-5])\.png', route)
         if chart_match:
@@ -123,6 +133,18 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         files = public_files()
         path = files.get(route)
+        if route.startswith('/media/fast-grasp/'):
+            from sim.piper_fast_grasp.monitor import media
+            path = media(ROOT, route)
+            if path and path.name == 'frame.jpg' and path.is_file():
+                frame = path.read_bytes()  # Writer replaces this file between frames.
+                self.send_response(200)
+                self.send_header('Content-Type', 'image/jpeg')
+                self.send_header('Content-Length', str(len(frame)))
+                self.end_headers()
+                if self.command != 'HEAD':
+                    self.wfile.write(frame)
+                return
         if path is None or not path.is_file():
             self.send_error(404)
             return

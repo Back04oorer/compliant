@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import datetime as dt
-import json
 import os
 import platform
 import re
@@ -646,66 +645,3 @@ def capture_runtime_snapshot(
         )
 
     return snapshot
-
-
-def load_reference_snapshot(path: Path) -> Dict[str, object]:
-    raw = json.loads(path.read_text(encoding="utf-8"))
-    if isinstance(raw, dict) and "snapshot_schema_version" in raw:
-        return raw
-
-    if isinstance(raw, dict) and "repro_snapshot" in raw and isinstance(raw["repro_snapshot"], dict):
-        return dict(raw["repro_snapshot"])
-
-    repro_file = None
-    if isinstance(raw, dict):
-        repro_file = raw.get("repro_snapshot_file")
-        if isinstance(repro_file, str) and repro_file.strip():
-            snapshot_path = Path(repro_file).expanduser()
-            if not snapshot_path.is_absolute():
-                snapshot_path = (path.parent / snapshot_path).resolve()
-            if snapshot_path.is_file():
-                return json.loads(snapshot_path.read_text(encoding="utf-8"))
-
-        # Backward compatibility: old metadata.json without repro_snapshot.
-        # In this mode we only compare ROS params that were already stored.
-        env = raw.get("environment")
-        if isinstance(env, dict):
-            key_rosparams_raw = env.get("key_rosparams", {})
-            if isinstance(key_rosparams_raw, dict):
-                key_rosparams = {
-                    str(key): {
-                        "status": "ok" if value is not None else "missing",
-                        "value": value,
-                        "error": "",
-                    }
-                    for key, value in key_rosparams_raw.items()
-                }
-                return {
-                    "snapshot_schema_version": 1,
-                    "captured_at_utc": str(raw.get("ended_at_utc") or raw.get("started_at_utc") or ""),
-                    "capture_status": "legacy_metadata_only",
-                    "ros": {
-                        "targets": {
-                            "topics": [],
-                            "selected_topics": [],
-                            "services": [],
-                            "rosparams": list(key_rosparams.keys()),
-                            "param_namespaces": [],
-                        },
-                        "key_topics": {},
-                        "selected_values": {},
-                        "key_services": {},
-                        "key_rosparams": key_rosparams,
-                        "key_param_namespaces": {},
-                        "nodes": {
-                            "status": "legacy_metadata_only",
-                            "nodes": [],
-                            "important_nodes": [],
-                            "error": "",
-                        },
-                        "important_node_details": {},
-                    },
-                    "net": {"can_links": []},
-                }
-
-    raise RuntimeError(f"No runtime snapshot found in {path}")

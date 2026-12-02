@@ -20,13 +20,6 @@ ACTFS_OBS_KEY_ORDER = [
     ACTFS_DEPTH_OBS_KEY,
 ]
 
-OBS_KEY_LABELS = {
-    "observation.image": "top camera",
-    "observation.left_wrist_image": "left wrist camera",
-    "observation.right_wrist_image": "right wrist camera",
-    ACTFS_DEPTH_OBS_KEY: "Fast-FoundationStereo depth image",
-}
-
 OBS_KEY_ALIASES = {
     "observation.image": "observation.image",
     "image": "observation.image",
@@ -70,11 +63,6 @@ def joint_label(index: int) -> str:
 
 def make_joint_names(prefix: str, dim: int, suffix: str) -> list[str]:
     return [f"{prefix}.{joint_label(i)}.{suffix}" for i in range(int(dim))]
-
-
-def obs_key_display_name(key: str) -> str:
-    label = OBS_KEY_LABELS.get(key, key)
-    return f"{label} ({key})"
 
 
 def build_feature_catalog(

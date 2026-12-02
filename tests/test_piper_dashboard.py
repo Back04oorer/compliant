@@ -139,3 +139,22 @@ def test_isaac_proxy_requires_small_same_origin_json_commands(viewer, monkeypatc
 
     monkeypatch.setattr(dashboard, 'urlopen', unavailable)
     assert post('{}')[0] == 503
+
+
+def test_fast_grasp_page_live_metrics_and_camera(viewer, tmp_path):
+    get, _ = viewer
+    assert b'/fast-grasp/live.js' in get('/fast-grasp/')[2]
+    assert json.loads(get('/api/fast-grasp')[2]) == {'available': False}
+    base = tmp_path/'outputs/fast_grasp'
+    run = base/'test_session/cnn'
+    run.mkdir(parents=True)
+    (base/'live_session.json').write_text(json.dumps(dict(session='test_session', source='previous',
+        start_steps=512, added_steps=512, created=0)))
+    (run/'progress.json').write_text('{"phase":"complete","steps":1024}')
+    (run/'monitor.csv').write_text('#{}\nr,l,t,success,lost,touched_both,best_lift_m,best_alignment_m\n'
+                                   '2,200,1,False,False,True,0.012,0.01\n')
+    (run/'frame.jpg').write_bytes(b'frame')
+    data = json.loads(get('/api/fast-grasp')[2])
+    assert data['runs']['cnn']['recent'] == dict(n=1, contact=100, success=0, lift=12)
+    assert get('/media/fast-grasp/cnn/frame.jpg')[2] == b'frame'
+    assert get('/media/fast-grasp/cnn/latest.zip')[0] == 404

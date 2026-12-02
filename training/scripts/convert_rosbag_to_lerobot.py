@@ -924,18 +924,6 @@ def ensure_nonempty_streams(
             raise EpisodeSkipError(f"Missing image frames: {topic}")
 
 
-def _joint_label(i: int) -> str:
-    if i < 6:
-        return f"joint{i + 1}"
-    if i == 6:
-        return "gripper"
-    return f"joint{i + 1}"
-
-
-def _make_joint_names(prefix: str, dim: int, suffix: str) -> List[str]:
-    return [f"{prefix}.{_joint_label(i)}.{suffix}" for i in range(dim)]
-
-
 def _with_state_history(obs_state: np.ndarray, history_size: int) -> np.ndarray:
     """Concatenate previous states along feature dim, clamping at episode start."""
     if history_size <= 1:

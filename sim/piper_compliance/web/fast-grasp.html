@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>快速抓取训练 · PiPER</title><link rel="stylesheet" href="/fast-grasp/style.css">
+<script defer src="/fast-grasp/live.js"></script></head>
+<body>
+<main>
+  <header><div><p class="project">PiPER <span>/</span> 强化学习</p><h1>快速抓取训练</h1>
+    <p class="settings">B 奖励 · 固定起点 home · 每组 8 个并行环境</p></div>
+    <div class="sync"><span id="sync">正在连接</span><time id="clock"></time></div></header>
+  <div class="runs" id="runs"></div>
+  <section class="panel chart"><div class="section-title"><div><h2>训练趋势</h2>
+    <p>按每 32 个完整回合统计</p></div>
+    <label>指标 <select id="metric"><option value="contact">双指接触率</option><option value="success">抓稳率</option><option value="lift">最高有效抬升</option></select></label></div>
+    <canvas id="curve" role="img" aria-label="两组训练趋势"></canvas>
+    <div class="legend"><span class="cnn">CNN</span><span class="dino">DINOv3</span><span>横轴为本次续训的完整回合数</span></div>
+  </section>
+  <section class="panel"><div class="section-title"><div><h2>最佳训练回放</h2><p id="clip-info">正在读取回放</p></div>
+    <select id="clip" aria-label="选择训练回放"></select></div>
+    <video id="player" controls playsinline preload="metadata" aria-label="最佳训练回放"></video>
+  </section>
+</main>
+<template id="card">
+  <article class="run"><div class="card-head"><div><h2 data-name></h2><p data-desc></p></div><span class="phase"></span></div>
+    <figure><img alt="并行环境 0 的训练相机画面"><figcaption>训练相机 · 环境 0</figcaption></figure>
+    <div class="stats"><div><span>累计环境步数</span><strong data-step>—</strong></div><div><span>采样与更新</span><b data-rate>—</b></div></div>
+    <progress value="0" max="1" aria-label="续训完成比例"></progress><p class="progress-note"></p>
+    <div class="measures"><div><span>双指接触</span><b data-contact>—</b></div><div><span>稳定抓起</span><b data-success>—</b></div><div><span>最高抬升</span><b data-lift>—</b></div></div>
+    <p class="window"></p><p class="heldout"></p>
+  </article>
+</template>
+</body></html>
