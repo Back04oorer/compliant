@@ -3,7 +3,7 @@ set -eo pipefail
 cd "$(dirname "$(realpath "$0")")/dual_arm_teleop"
 
 main_menu() {
-  printf '\nBrian\n  1. 激活 CAN 口\n  2. teleop\n  q. 退出\n'
+  printf '\nBrian\n  1. 激活 CAN 口\n  2. teleop\n  3. FoundationPose 相机预览\n  q. 退出\n'
 }
 
 teleop_menu() {
@@ -34,7 +34,8 @@ while true; do
         esac
         ./teleop right "$role" --require-up || continue
       done ;;
+    3) ../.foundationpose/preview || continue ;;
     q|Q) exit 0 ;;
-    *) echo '请输入 1、2 或 q。' ;;
+    *) echo '请输入 1、2、3 或 q。' ;;
   esac
 done

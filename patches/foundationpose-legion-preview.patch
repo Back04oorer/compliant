@@ -1,0 +1,29 @@
+--- a/Utils.py
++++ b/Utils.py
+@@ -10,10 +10,5 @@
+ import os, sys, time,torch,pickle,trimesh,itertools,pdb,zipfile,datetime,imageio,gzip,logging,joblib,importlib,uuid,signal,multiprocessing,psutil,subprocess,tarfile,scipy,argparse
+ from pytorch3d.transforms import so3_log_map,so3_exp_map,se3_exp_map,se3_log_map,matrix_to_axis_angle,matrix_to_euler_angles,euler_angles_to_matrix, rotation_6d_to_matrix
+-from pytorch3d.renderer import FoVPerspectiveCameras, PerspectiveCameras, look_at_view_transform, look_at_rotation, RasterizationSettings, MeshRenderer, MeshRasterizer, BlendParams, SoftSilhouetteShader, HardPhongShader, PointLights, TexturesVertex
+-from pytorch3d.renderer.mesh.rasterize_meshes import barycentric_coordinates
+-from pytorch3d.renderer.mesh.shader import SoftDepthShader, HardFlatShader
+-from pytorch3d.renderer.mesh.textures import Textures
+-from pytorch3d.structures import Meshes
+ from scipy.interpolate import griddata
+ import nvdiffrast.torch as dr
+ import torch.nn.functional as F
+@@ -603,13 +598,13 @@
+   torch.set_default_tensor_type('torch.cuda.FloatTensor')
+   if method=='box_3d':
+     radius = mesh_diameter*crop_ratio/2
+-    offsets = torch.tensor([0,0,0,
++    offsets = poses.new_tensor([0,0,0,
+                         radius,0,0,
+                         -radius,0,0,
+                         0,radius,0,
+                         0,-radius,0]).reshape(-1,3)
+     pts = poses[:,:3,3].reshape(-1,1,3)+offsets.reshape(1,-1,3)
+-    K = torch.as_tensor(K)
++    K = torch.as_tensor(K, dtype=poses.dtype, device=poses.device)
+     projected = (K@pts.reshape(-1,3).T).T
+     uvs = projected[:,:2]/projected[:,2:3]
+     uvs = uvs.reshape(B, -1, 2)

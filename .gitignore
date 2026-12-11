@@ -12,7 +12,12 @@ workspaces/ws_robot/
 data/
 !/camera_calibration/tests/data/
 !/camera_calibration/stereo_calibration/data/
-/.foundationpose/
+/.foundationpose/*
+!/.foundationpose/preview
+!/.foundationpose/tools/
+/.foundationpose/tools/*
+!/.foundationpose/tools/live_preview.py
+!/.foundationpose/tools/preview_env.sh
 /dual_arm_teleop/build/
 /dual_arm_teleop/install/
 /dual_arm_teleop/log/

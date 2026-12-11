@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -eu
+root="$(dirname "$(realpath "$0")")"
+python="$root/preview-env/bin/python"
+if [[ ! -x "$python" ]]; then
+    echo "缺少本机预览环境 $python，请按 README.md 配置。" >&2
+    exit 1
+fi
+if [[ -d "$root/preview-cuda" ]]; then
+    source "$root/tools/preview_env.sh"
+elif [[ -x "$root/run" && -x "$root/env/bin/python" ]]; then
+    exec "$root/run" "$python" "$root/tools/live_preview.py" "$@"
+fi
+exec "$python" "$root/tools/live_preview.py" "$@"

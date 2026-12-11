@@ -23,10 +23,14 @@ class TuiMenuTest(unittest.TestCase):
             stub = work / "teleop"
             stub.write_text('#!/bin/sh\necho "$*" >> calls\n')
             stub.chmod(0o755)
-            subprocess.run([base / "tui"], input="1\n2\n1\n2\nb\nq\n",
+            preview = base / ".foundationpose" / "preview"
+            preview.parent.mkdir()
+            preview.write_text('#!/bin/sh\necho preview >> calls\n')
+            preview.chmod(0o755)
+            subprocess.run([base / "tui"], input="1\n2\n1\n2\nb\n3\nq\n",
                            text=True, capture_output=True, check=True, timeout=5)
             self.assertEqual((work / "calls").read_text().splitlines(),
-                             ["right activate", "right follower --require-up", "right leader --require-up"])
+                             ["right activate", "right follower --require-up", "right leader --require-up", "preview"])
 
     def test_activation_and_read_only_role_checks(self):
         env = dict(NERO_TELEOP_SCOPE="right", NERO_RIGHT_LEADER_CAN="can1",
