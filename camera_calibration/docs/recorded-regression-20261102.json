@@ -1,0 +1,19 @@
+{
+  "scope": "Regression replay only; these existing checks are not a fresh final round.",
+  "source_session": "20261010_221905_439751",
+  "training_pairs": 15,
+  "retained_corner_counts_per_eye": [
+    841,
+    856
+  ],
+  "rms_px": [
+    0.30438696996143705,
+    0.24815383397894694,
+    0.3377930419480221
+  ],
+  "baseline_mm": 61.96898589279901,
+  "fit_ms": 168.4027469891589,
+  "saved_checks": 11,
+  "saved_checks_pass": true,
+  "maximum_inter_camera_rms_px": 0.9600461334525601
+}

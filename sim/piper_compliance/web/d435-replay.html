@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NERO · 新场景抓取回放</title>
+  <link rel="stylesheet" href="/fast-grasp/style.css">
+</head>
+<body>
+  <header class="bar"><div class="wrap bar-inner">
+    <div class="brand"><i aria-hidden="true"></i>NERO <span>策略回放</span></div>
+    <a href="/?run=lift20%2Fd435_right_ppo_02">查看 Teacher 训练</a>
+  </div></header>
+  <main class="wrap">
+    <div class="page-title"><h1>新场景 · D435i 顶视右臂抓取</h1></div>
+    <section class="panel">
+      <div class="section-title"><div><h2>新场景 · Teacher</h2>
+        <p>FoundationPose 驱动微调后的 PPO。左侧为模拟 D435i 画面，右侧为侧视回放。</p>
+      </div></div>
+      <video controls playsinline preload="metadata" src="top_replay.mp4" aria-label="新场景 Teacher 抓取回放"></video>
+    </section>
+    <section class="panel">
+      <div class="section-title"><div><h2>新场景 · Pose Student</h2>
+        <p>蒸馏后的策略使用相同的模拟顶相机，在相同的三个测试摆位抓取。</p>
+      </div></div>
+      <video controls playsinline preload="metadata" src="student_replay.mp4" aria-label="新场景 Student 抓取回放"></video>
+    </section>
+  </main>
+</body>
+</html>

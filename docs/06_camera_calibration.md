@@ -32,7 +32,7 @@ Python 3.12 不存在时，uv 可能下载对应解释器。
 ## 使用
 
 ```bash
-python3 scripts/teleop_tui.py --execute
+python3 scripts/project_tui.py --execute
 ```
 
 先启动 ROS master（用于与录制相同的 OpenCV 相机选择窗口），再选 `k`。

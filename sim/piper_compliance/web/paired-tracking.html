@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NERO · IK 与 RL 轨迹对照</title>
+<link rel="stylesheet" href="/fast-grasp/style.css"><link rel="stylesheet" href="compare.css">
+<script defer src="compare.js"></script></head>
+<body><header class="bar"><div class="wrap bar-inner"><div class="brand">NERO <span>轨迹对照</span></div><a href="/fast-grasp/?run=tcp_tracking%2Flift20_domain_03">返回训练看板</a></div></header>
+<main class="wrap">
+  <div class="page-title"><h1>同一条轨迹，IK 与 RL</h1></div>
+  <p class="intro">从 Lift20 的 100 条路径中固定随机抽取 30 条。每对从同一姿态空载出发，按 50 Hz 跟踪相同的位置和偏航目标。去程 2.8 秒、停留 0.2 秒，再原路返回并停留 0.2 秒。</p>
+  <section class="panel"><div class="section-title"><div><h2 id="case-title">轨迹回放</h2><p>左侧为原 IK，右侧为 lift20_domain_03。青圈是目标位置，橙点是实际夹爪中心。</p></div>
+    <div class="controls"><label>轨迹 <select id="case"></select></label><label>播放速度 <select id="speed"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option></select></label></div></div>
+    <video id="pair" controls playsinline muted loop preload="auto" aria-label="同步并排回放：左侧 IK，右侧 RL"></video>
+    <p id="status" class="wait" role="status">正在读取轨迹数据</p>
+    <div class="chart-box"><h3>末端位置误差 <small>mm</small></h3>
+      <canvas id="pair-curve" aria-label="IK 和 RL 的位置误差随时间变化"></canvas>
+      <p class="chart-key"><span>━ IK</span><span>━ RL</span><span id="at-time"></span></p></div>
+    <table class="metrics"><thead><tr><th>控制器</th><th>平均位置误差</th><th>P95</th><th>返回后误差</th><th>平均偏航误差</th></tr></thead><tbody id="numbers"></tbody></table>
+  </section>
+  <section class="panel"><div class="section-title"><div><h2>30 组结果</h2><p id="summary"></p></div><button id="largest" type="button">看差异最大的一组</button></div>
+    <table class="metrics"><thead><tr><th>选择轨迹</th><th>原路径编号</th><th>IK 平均误差</th><th>RL 平均误差</th><th>RL − IK</th></tr></thead><tbody id="all-cases"></tbody></table></section>
+</main></body></html>

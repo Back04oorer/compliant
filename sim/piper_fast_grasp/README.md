@@ -1,62 +1,134 @@
-# PiPER 桌面快速抓取
+# NERO 桌面抓取
 
-在训练机当前菜单运行 `fuck → t → 9` 可重放一次脚本抓取，在 `outputs/fast_grasp/preview.mp4` 查看顶视和抓取近景。该入口只运行 MuJoCo。几何脚本读取盒子初始位姿，用于验证物理接触和奖励。
-
-环境在内存中派生自 `outputs/plug_sim/plug_physics_v29`。需要这份重建里的 `mujoco/physics_nominal.xml`、配套网格和纹理、`camera_alignment.json`。沿用桌面高度、背景、右臂、对称滑动手指、顶视相机安装位姿和执行器力矩上限。抓取目标为 48 × 30 × 36 mm、55 g 的自由刚体盒子，随机化初始 XY 与偏航。
-
-**手臂已有空载标定。** 2026-11-14 的右臂 Soft3 标定使用前十段空夹爪录制，拟合了六关节的有效刚度、阻尼、重力补偿、关节摩擦和力矩偏置。在相同十段录制各自留出的后段，六关节汇总角度 RMSE 为 0.781°。盒子与指尖的摩擦、夹持力及滑移仍缺少实测验证。训练机上的参数和报告分别位于 `config/soft3_sim_alignment.empty_gripper_20261114.json` 和 `outputs/plug_sim/soft3_calibration_12_20261114/closed_loop/report.json`。
-
-**当前抓取演示使用手设阻抗。** `t → 9` 的手臂跟踪使用 `env.py` 中的 Kp、Kd 和 MuJoCo 动力学偏置补偿。上述 0.781° 只适用于原 Soft3 标定回放。训练机上的 `scripts/evaluate_calibrated_plug.py` 展示了如何加载完整标定参数并按当前姿态计算重力。
-
-## 在容器里运行
+环境从仓库内的 [NERO + AGX Gripper URDF](../assets/agx_arm_description/nero_with_gripper.urdf) 构建七轴机械臂、法兰和对称滑动夹爪，读取官方 STL 碰撞几何、关节轴、限位和惯量。桌面、相机和 55 g 盒子由 `tabletop.xml` 定义。接触摩擦、驱动增益、相机与初始姿态是仿真参数。
 
 ```bash
-docker exec -w /opt/piper piper-control /opt/piper-plug-retry/bin/python -m sim.piper_fast_grasp.demo --episodes 12 --video outputs/fast_grasp/preview.mp4
-docker exec -w /opt/piper piper-control /opt/piper-plug-retry/bin/python -m sim.piper_fast_grasp.demo --episodes 5 --open-jaws
-docker exec -w /opt/piper piper-control /opt/piper-plug-retry/bin/python -m sim.piper_fast_grasp.train --steps 16384 --seed 3 --eval-episodes 12
+python -m pip install mujoco gymnasium numpy opencv-python-headless
+MUJOCO_GL=egl python -m sim.piper_fast_grasp.demo --episodes 1 --seed 2
+MUJOCO_GL=egl python -m sim.piper_fast_grasp.demo --episodes 1 --seed 2 --open-jaws
 ```
 
-## 实时训练页面
+动作依次是 XYZ 位移、偏航和 0–100 mm 总开度。Pose PPO 使用 25 维输入。前 7 维是盒子在 MuJoCo 世界坐标系中的位置 XYZ（米）和四元数 WXYZ。后 18 维依次是七个臂关节的位置、速度、两指位置和两指驱动力。策略和价值网络均为 MLP，相机仅供看板和视频使用。有效抓取要求双指接触、物体离开支撑面并抬高 5 cm，稳定保持 0.25 s。
 
-在项目根目录运行 `python3 -m sim.piper_compliance.dashboard`，打开 `http://127.0.0.1:8765/fast-grasp/`。训练机也通过已有实验看板提供同一路径。页面从 `outputs/fast_grasp/live_session.json` 读取本轮和来源目录，显示两组环境 0 的真实仿真画面、最近 100 个完整回合的统计、每 32 回合的趋势、确定性留出评估和最佳回放。每个区间的新回放可用后，页面自动切换回放清单。
+### Pose PPO 和实时看板
 
-训练时传入 `--live` 可启用相机与进度写入，每新增 65,536 步滚动保存一次 `latest.zip`。每组正常结束时仍保存 `policy.zip` 和留出评估。
-
-## 冻结 DINOv3 的 B 对照
-
-在容器内运行下面的命令可复现 DINOv3 配置。去掉 `--dino-weights` 及其路径即为对照组。两组均从 `home` 开始，用相同的 B 奖励训练。正式训练保留每段排名前四的回放。
+在仓库根目录的两个终端分别启动看板和训练。浏览器打开 [本机看板](http://127.0.0.1:8765/)。
 
 ```bash
-/opt/piper-plug-retry/bin/python -m sim.piper_fast_grasp.train --steps 87040 --seed 39 --envs 8 --eval-episodes 12 --dino-weights outputs/dinov3_hf_cache/dinov3-vitb16-pretrain-lvd1689m
+python3 -m sim.piper_compliance.dashboard
 ```
 
-此版本使用本机的预训练 ViT-B/16，将 120 × 160 顶视图上下补边后提取 8 × 10 个空间特征。视觉骨干在采样时冻结，PPO 各轮更新复用特征。策略用可学习的注意力汇聚图像特征，并结合本体状态输出动作。训练用的价值网络读取本体状态和盒子的世界坐标 XYZ、四元数 WXYZ。在 `demo --policy` 回放和留出评估中，策略只需要 RGB 和本体状态。续训与策略回放需要同目录的 `config.json` 以及其中指向的预训练权重。[DRIFT 论文](https://arxiv.org/html/2611.31588v1#S4)
-
-## Gymnasium 接口
-
-从项目根目录运行，容器解释器为 `/opt/piper-plug-retry/bin/python`，无窗口运行时先设置 `MUJOCO_GL=egl`。下面的 64 步用于验证 PPO 采样和更新。
-
-```python
-from stable_baselines3 import PPO
-from sim.piper_fast_grasp.env import FastGraspEnv
-
-env = FastGraspEnv(start="home")
-try:
-    PPO("MultiInputPolicy", env, n_steps=64, batch_size=32, n_epochs=1,
-        device="cpu", seed=3).learn(64)
-finally:
-    env.close()
+```bash
+python3 -m pip install stable-baselines3
+MUJOCO_GL=egl python3 -m sim.piper_fast_grasp.train --live --steps 512 --envs 1 --eval-episodes 1
 ```
 
-- B 方案的训练和评估全程从固定的 `home` 姿态起步。盒子中心在原位置的 X ±25 mm、Y ±45 mm 内采样，偏航 ±45°；整个训练使用同一分布。`reset(seed=...)` 可复现布局。
-- B 的靠近奖励用双指内侧各一个标记点。在盒子长边或短边的一对相对面上，各取面中心向外 3 mm 的预抓点，计算左右指到两个点的平均距离。两组面及左右指的两种对应关系均参与取最小值。误差相对本回合最近纪录的改善量除以初始误差，即当步靠近得分，总计最多 +1。
-- PPO 使用 RGB 和本体观测。默认从头训练，传入 `--resume <上一轮的policy.zip>` 可以恢复网络、优化器和累计步数，`--steps` 表示本轮新增的总环境步数。输出目录保存策略、参数、训练回合 CSV 及训练前后的逐回合评估。确定性动作和采样动作使用同一组留出布局，输出双指接触、有效抬升高度、保持成功、越界和载荷等诊断。
-- `--envs` 可选 1、4 或 8。每次 PPO 更新始终使用 512 个样本，每个环境分别贡献 512、128 或 64 步。加上 `--benchmark` 会先预热 512 步，再计时执行指定步数的采样和参数更新，吞吐写入 `timing.json`。正式续训直接从原检查点加载。
-- 正式训练每新增 **1,024,000 个环境步**，从这个区间内结束的训练回合中保存排名前 4 的完整回合。按 8 环境实测的 572 步/秒约为 30 分钟。用 `--rollout-save-steps N` 可调间隔（须为并行环境数的倍数），设为 0 可关闭。测速时自动关闭。正常结束时也保存最后一个不足整段的区间，候选少于 4 条时全部保留。跨区间的回合按结束步数归属，输出目录名使用模型的累计步数。
-- 在 `best_rollouts/steps_起步_结束步/` 查看 `rank_01.mp4` 至 `rank_04.mp4`。抓稳成功优先，成功回合优先选用时短的。其余依次比较有效抬升、双指同时接触、更小的双指对准误差、累计奖励。每条视频配有记录初始摆位和实际动作的同名 NPZ；`index.json` 记录指标和本区间的完整回合数。在同版本仿真中可用 `python -m sim.piper_fast_grasp.demo --recorded <rank_01.npz> --video <replay.mp4>` 重放。
-- 回看学到的动作时，将该次运行的 `policy.zip` 路径传给演示命令的 `--policy`，用 `--seed 10000` 可重现第一个留出摆位。视频角标区分 `PPO` 和几何脚本 `Script`。
-- 每 20 ms 输入五维动作，范围均为 [−1, 1]。前三维为世界坐标 XYZ 位移增量，第四维为俯抓偏航增量，第五维为夹爪目标总开度，映射到 0–80 mm。MuJoCo 以 1 ms 步长积分。
-- 策略观测含 `rgb`（120 × 160 顶视图）和 `proprio`（六关节位置与速度、两指位置和两个仿真执行器的力）。顶视图使用重建的相机外参及简化的针孔投影。物体真值、接触对与保持计时供仿真计分和诊断使用。
-- 双指实际接触、盒子脱离其他支撑，并超过起始高度 5 cm，连续保持 0.25 s、相对夹爪位移不超过 3 mm 时，成功奖励为 +10。靠近和夹持抬升只对超过历史最好记录的进度付分，整轮上限分别为 +1、+2。耗时每秒 −0.3，超过 8 N 的接触载荷按超出量的时间积分扣分，系数为 0.12。8 N 是仿真正则项的起点。物体离开抓取区域扣 3 分并终止，4 s 超时截断。
+看板的「训练谱系」会发现 `outputs/nero_fast_grasp/` 和 `outputs/lift20/` 下的 Pose PPO 训练。续训和分支会挂在来源 checkpoint 对应的训练下。可以折叠分支，或点击节点查看进度、曲线、画面和回放。上游训练缺少记录时，节点会显示已记录的来源名称。自动选择优先打开最新的活跃训练，其次打开最新的历史记录。需要查看其他 `--output` 目录时，在启动看板时传入 `--run-dir`，看板会将该目录加入谱系并默认打开它。
 
-当前任务覆盖单盒俯抓至稳定抬起。接触碰撞覆盖右臂与盒子、桌面，房间背景及另一侧机械臂作视觉参照。
+`train` 和 `gpu_train` 在启动时会写入 `run.json`，保存启动配置、命令、工作目录和来源 checkpoint。点击谱系节点的「续训自」标签可打开来源训练。来源配置可用时，摆位范围、抬升目标等变化标为「任务变体」，奖励函数和奖励系数的变化标为「奖励调整」。展开「配置与 checkpoint 来源」可查看完整配置。历史记录会读取已有的 `config.json` 和进度文件。训练即使未使用 `--live` 也会登记，`--live` 为普通 Pose PPO 启用实时采样画面。启动或续训时使用新的输出目录，GPU 训练可以在该目录预先放入 `baseline.json`。
+
+需要浏览器回放时，在训练参数中加入 `--rollout-save-steps 512` 并安装 FFmpeg。已有 Pose 检查点可通过 `--resume` 续训，或通过演示脚本的 `--policy` 查看策略执行。
+
+### 快速抓稳并抬高 20 cm
+
+`Lift20Env` 使用同一 NERO 模型、25 维 pose 和关节观测、50 Hz 控制频率。物体初始高度取 reset 后静置的位置。两指与盒子的接触点都位于各自的内夹面轮廓内（容差 1.5 mm），接触法线与各自内夹面法线夹角不超过 30°。每侧合计法向力均超过 0.05 N 并连续保持 60 ms 时记录首次抓稳；成功要求仅靠双指支撑物体、抬高至少 20 cm，并在夹爪内稳定保持 0.25 s。
+
+奖励由双指对齐进度、当前有效抬高量的增量、首次有效离桌前的时间成本（每秒 0.25）、首次双指内侧抓稳奖励 0.05、首次保持该夹持且无其他支撑并使盒子最低点离桌至少 1 cm 的奖励 0.20、成功奖励 2.25 和丢失惩罚 3 组成。抬高量除以 20 cm 并限制在 0 到 1，掉落时回收对应进度。
+
+在仓库根目录执行。输出目录应使用新名字，防止覆盖实验结果。
+
+```bash
+source .venv-lift/bin/activate
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+python -m sim.piper_fast_grasp.lift20_bench cem --seed 11 --workers 16 --parallel-eval --output outputs/lift20/my_run
+python -m sim.piper_fast_grasp.demo --lift20-timing outputs/lift20/my_run/policy.json --seed 30000
+```
+
+基准提供 `script`、`cem` 和 `ppo` 三种方法。CEM 在已有几何控制器上搜索下降、闭爪、抬升和夹爪开度参数，每代 16 组候选、每组 3 个共享训练布局，按回合回报选择前 4 组。PPO 从 25 维观测学习五维动作，每 2048 步验证一次。验证门槛为成功率至少 90% 且成功回合的首次抓稳中位数不超过 1.2 秒。用 8 个固定布局选策略，最后用独立的 64 个布局评估。输出包含验证时间曲线、策略和逐回合测试数据。
+
+### FoundationPose 与 Pose student
+
+从仓库根目录运行。训练机的 `./.foundationpose/run` 选择独立 CUDA 环境和 NVIDIA 的模型权重。输出目录由命令新建。
+
+```bash
+./.foundationpose/run python -m sim.piper_fast_grasp.pose_student \
+  --teacher outputs/lift20/ppo_vertical_gpu_04/policy.pt \
+  --output outputs/pose_student/baseline
+```
+
+默认在原范围的五个相同摆位上分别用仿真真值和 FoundationPose 估计驱动冻结的策略。斜侧相机产生同步的 640 × 480 RGB 和米制深度图，仅首帧使用仿真分割掩码的最大连通区域初始化。后续用 RGB-D 跟踪，按相机外参变换到世界系。长方盒的四种等价朝向按初始摆放范围和时间连续性选择。默认以 50 Hz 仿真时钟逐步刷新位姿，推理等待期间仿真暂停。
+
+在新输出目录运行并加上 `--train-rounds 2 --episodes-per-round 8` 可训练 student。student 从 teacher 的 actor 权重初始化，在自己访问的状态上用真值 teacher 的确定性动作做监督。训练和配对评估使用独立的随机种子。输出包括 `student.pt`、逐帧估计与真值、闭环抓取结果和 `summary.json`。评估已有权重时传入 `--student 路径/student.pt`，可用 `--eval-seed` 和 `--episodes` 选择新的摆位。
+
+### 按实机顶视 D435i 适应右臂抓取
+
+`--scene d435-right` 使用右臂基座坐标。固定相机的外参来自序列号 947522072236 的会话
+`20261130_145748_0a4b39a2`。640×480 彩色流的内参来自 `live_top_20261202/intrinsics.json`。
+场景保留偏心主点 (327.237, 248.857) 和双轴焦距 (605.366, 604.719)。
+视觉评估默认使用这个顶视角，每仿真秒取 30 组 RGB-D，策略执行 50 步，帧间沿用最近的位姿。
+
+盒子在 x = −0.275 ± 0.025 m、y = −0.280 ± 0.045 m、偏航 ±45° 的区域随机出现。
+桌高 z = 0、桌面尺寸、接近姿态和光照是仿真假设。抓取要求双指内侧夹持、抬高 20 cm 并保持 0.25 s。
+首次 FoundationPose 配准使用仿真分割掩膜。实机应用还需核对工作区和桌高、初始掩膜、夹爪观测与端到端延迟。
+
+从仓库根目录执行，以下命令依次用仿真示例初始化原 actor、在新场景微调 PPO、在模拟相机上做 FoundationPose 闭环评估。为每次实验选择新的输出目录。
+
+```bash
+.venv-lift/bin/python -m sim.piper_fast_grasp.grasp_warmstart --scene d435-right \
+  --resume outputs/lift20/ppo_vertical_gpu_04/policy.pt --timing outputs/lift20/cem8_seed11/policy.json \
+  --output outputs/pose_student/my_d435_init
+.venv-lift-gpu/bin/python -m sim.piper_fast_grasp.gpu_train --scene d435-right \
+  --resume outputs/pose_student/my_d435_init/policy.pt --envs 512 --steps 5242880 \
+  --output outputs/lift20/my_d435_ppo
+./.foundationpose/run python -m sim.piper_fast_grasp.pose_student --scene d435-right \
+  --teacher outputs/lift20/my_d435_ppo/policy.pt --episodes 32 --eval-seed 96000 \
+  --output outputs/pose_student/my_d435_eval
+```
+
+### 40 mm 圆角方块抓取
+
+新的顶视抓取场景使用 `--scene d435-right-cube`。MuJoCo 和 FoundationPose 使用同一份以米为单位、原点在中心的 `sim/assets/cube_40mm_R3/cube_40mm_R3_pose_m.obj`；同目录 STL 的单位是毫米，供打印使用。CAD 边长为 40 mm，圆角半径为 3 mm。仿真沿用 55 g 质量、原场景的摩擦和颜色，碰撞使用最多 128 个顶点的凸包。视觉使用立方体的 24 个等价朝向，并根据前一帧选取连续的四元数。
+
+```bash
+.venv-lift-gpu/bin/python -m sim.piper_fast_grasp.gpu_train --scene d435-right-cube \
+  --resume outputs/lift20/d435_right_ppo_02/policy.pt --output outputs/lift20/my_cube_ik \
+  --envs 256 --steps 1048576
+./.foundationpose/run python -m sim.piper_fast_grasp.pose_student --scene d435-right-cube \
+  --teacher outputs/lift20/my_cube_ik/policy.pt --output outputs/pose_student/my_cube \
+  --train-rounds 3 --episodes-per-round 8 --train-seed 122000 --eval-seed 123000 --episodes 32
+```
+
+### 七轴末端跟踪 PPO
+
+在局部自由空间从零训练七轴关节目标增量。每个回合从 HOME 附近启动，各关节独立扰动 ±0.035 rad。50 Hz 在线生成两个阶段，每阶段 16 拍向随机 TCP 目标匀速移动，再保持 16 拍。目标各轴在起点 ±3 cm 内，偏航在初始值 ±0.18 rad 内，夹爪保持朝下。策略只观察当前指令、跟踪误差和机械臂状态。奖励基于实测 TCP 位置、偏航、倾斜误差与动作幅度。
+
+在仓库根目录执行。训练谱系自动读取 `outputs/tcp_tracking/` 下的实验，记录固定验证曲线和独立测试误差。回放使用测试环境 0 保存的构型和目标。
+
+```bash
+.venv-lift-gpu/bin/python -m sim.piper_fast_grasp.track_ppo --output outputs/tcp_tracking/my_run --envs 512 --updates 112
+MUJOCO_GL=egl .venv-lift/bin/python -m sim.piper_fast_grasp.tracking_replay outputs/tcp_tracking/my_run
+```
+
+### 覆盖 Lift20 抓取工作范围
+
+`tracking_domain` 在双倍摆位范围内用冻结的原策略与原 IK 测量 TCP 和关节活动范围（45 个规则摆位和 128 个随机摆位）。同一 XYZ 1 cm、偏航 0.1 rad 分区只保留一个起始构型。跟踪训练随机抽取起点，在线生成工作空间目标、桌面或抬升目标及局部移动，每拍各轴最多 8 mm，偏航最多 0.035 rad。原策略的动作不作为训练标签。额外的 `--forward-prior` 使用正向运动代价预训练的关节响应网络，PPO 学习有界的关节动作修正。该版本接回抓取上层时，按上一拍参考姿态解释上层的增量。
+
+从仓库根目录执行，使用新的输出目录。
+
+```bash
+run=outputs/tcp_tracking/my_lift20_run
+grasp=outputs/lift20/ppo_vertical_gpu_05
+mkdir -p "$run"
+py=.venv-lift-gpu/bin/python
+"$py" -m sim.piper_fast_grasp.tracking_domain "$grasp" "$run/domain_probe.json"
+"$py" -m sim.piper_fast_grasp.tracking_prior "$run/domain_probe.npz" "$run/forward_prior.pt"
+"$py" -m sim.piper_fast_grasp.track_ppo --output "$run" --domain-probe "$run/domain_probe.json" --forward-prior "$run/forward_prior.pt" --envs 512 --updates 96
+"$py" -m sim.piper_fast_grasp.tracking_domain "$grasp" "$run/original_100.json" --heldout
+"$py" -m sim.piper_fast_grasp.tracking_domain "$grasp" "$run/local_100.json" --heldout --tracker outputs/tcp_tracking/scratch_01/policy.pt
+"$py" -m sim.piper_fast_grasp.tracking_domain "$grasp" "$run/expanded_100.json" --heldout --tracker "$run/policy.pt"
+"$py" -m sim.piper_fast_grasp.tracking_domain "$grasp" "$run/expanded_probe.json" --tracker "$run/policy.pt"
+"$py" -m sim.piper_fast_grasp.tracking_path_eval "$run/original_100.npz" outputs/tcp_tracking/scratch_01/policy.pt "$run/policy.pt" "$run/path_comparison.json"
+MUJOCO_GL=egl .venv-lift/bin/python -m sim.piper_fast_grasp.tracking_replay "$run"
+```
+
+续训可用 `--resume <父实验>/policy.pt` 代替 `--domain-probe` 和 `--forward-prior`，并指定新的输出目录。训练继承父权重和工作范围，`--updates` 指本次新增的更新次数。旧权重缺少优化器状态时，续训会重新初始化 Adam，并在配置中记录。

@@ -46,14 +46,13 @@ DINO-only / DeFM-only：`--variant dino-only` / `defm-only`。
 ## 普通 RGB ACT
 
 训练后的只读 ROS / 离线预测见 [RGB ACT predictions without robot movement](07_rgb_act_predictions.md)。该适配器支持标准 `act` 检查点，默认 CUDA，也可选择 CPU；只保存预测，不控制机器人。
-受监督的执行入口见 [Supervised RGB ACT execution](08_rgb_act_execution.md)，使用共享 follower/mux，包含 dry run、本地 ARM、运动与反馈检查。
 
 TUI 主菜单 `s` 运行一次真实的 ACT smoke（batch1/step1），`t` 启动正式训练，
 均调用 `scripts/train_act.py`。表单填写数据集和新输出目录；正式训练还可填写步数、batch size。
 根据 state14/action7 或 state28/action14 自动识别单臂/双臂，拒绝覆盖已有输出。
 
 ```bash
-python3 scripts/teleop_tui.py --execute --training-python /path/to/training-env/bin/python
+python3 scripts/project_tui.py --execute --training-python /path/to/training-env/bin/python
 ```
 
 需将路径替换为同一主机/容器内已安装依赖的 Python 3.10–3.12 训练环境。
@@ -69,7 +68,7 @@ python scripts/train_act.py --dataset /data/lerobot/my_task_left \
 ```
 
 入口按 meta/info.json 使用实际存在的 Top / 腕部 RGB 视角以及 state，至少需要一路 RGB，
-支持 TUI 录制时选择的任意相机组合；不要求补齐未录制的视角，也不把 depth 当成 RGB 图。
+训练使用数据集中实际保存的相机组合。
 旧单臂抽取数据仍沿用 canonical 腕图命名。
 普通 RGB 入口设置 `policy.use_amp=true` 和 `ACCELERATE_MIXED_PRECISION=bf16`，
 通过 Accelerate 开启 CUDA BF16 混合精度；smoke 与正式训练使用相同精度。

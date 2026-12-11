@@ -342,7 +342,7 @@ def test_quit_returns_slowly_without_client_then_restores_mux(monkeypatch, phase
     trial.ready = lambda now: (measured[:], 100.+clock[0])
     trial.diagnostics = telemetry()[1]
     trial.publish = lambda command: commands.append(command[:])
-    trial.restore_teleop = lambda: restored.append(measured[:])
+    trial.restore_mux = lambda: restored.append(measured[:])
     trial.arm()
     trial.guard.phase = phase
     old = payload(trial.guard)

@@ -15,7 +15,7 @@ def install_camera_source():
     import numpy as np
     from stereo_calibration import controller
     from stereo_calibration.camera import CameraSource, Frame
-    from record_session import CAMERA_NODE, ensure_camera_free
+    from ros_cameras import CAMERA_NODE, ensure_camera_free
 
     spec = importlib.util.spec_from_file_location("piper_calibration_mjpeg", CAMERA_NODE)
     reader = importlib.util.module_from_spec(spec)

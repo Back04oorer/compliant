@@ -1,12 +1,21 @@
-# Build only: no device mappings, ROS master, CAN activation or arm enable.
-ARG ROS_IMAGE=ros:noetic-ros-base-focal@sha256:72b8bc59035dc0a5b8e07aae28c16caa84192971d72d207c72ed734fb1d5e97d
-FROM ${ROS_IMAGE}
-WORKDIR /opt/piper
-COPY requirements/ requirements/
-COPY scripts/setup_environment.py scripts/setup_environment.py
-RUN python3 scripts/setup_environment.py ros --execute
-COPY . .
-RUN bash scripts/bootstrap_ros.sh && bash workspaces/scripts/build_robot_ws.sh
-RUN bash -c 'source workspaces/ws_robot/devel/setup.bash && python3 scripts/check_robot_env.py'
-# Source workspaces explicitly when using multiple terminals; no auto-start.
+FROM ros:jazzy-ros-base
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+WORKDIR /opt/agx_ws
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git build-essential python3-pip python3-rosdep python3-can python3-numpy python3-scipy python3-colcon-common-extensions \
+    can-utils ros-jazzy-moveit ros-jazzy-ros2-control ros-jazzy-ros2-controllers \
+    ros-jazzy-topic-tools ros-jazzy-joint-state-publisher-gui ros-jazzy-xacro \
+    && rm -rf /var/lib/apt/lists/*
+RUN python3 -m pip install --break-system-packages --no-cache-dir \
+    git+https://github.com/agilexrobotics/pyAgxArm.git@d90e234ba8e408cfa964b38aa9120b3131fc9f85
+# The optional MoveIt database is disabled in demo.launch.py. Its MongoDB plugin has no Jazzy release.
+RUN git clone --branch ros2 https://github.com/agilexrobotics/agx_arm_ros.git src/agx_arm_ros \
+    && git -C src/agx_arm_ros checkout 747d0722074d4cebc095d8d44f3ef68d2023ba6f \
+    && git -C src/agx_arm_ros submodule update --init --recursive \
+    && apt-get update && rosdep update && rosdep install --from-paths src --ignore-src --skip-keys warehouse_ros_mongo -y \
+    && source /opt/ros/jazzy/setup.bash && colcon build --packages-up-to agx_arm_ctrl agx_arm_moveit agx_arm_description \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /opt/compliant
+COPY scripts/nero.py scripts/nero.py
+COPY config/hardware.example.json config/hardware.example.json
 CMD ["bash"]

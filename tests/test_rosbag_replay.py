@@ -245,27 +245,25 @@ def test_replay_always_requests_stop_on_runtime_failure(monkeypatch, failure):
 
 @pytest.mark.parametrize('execute', [False, True])
 def test_tui_dispatches_replay_without_robot_startup(monkeypatch, execute):
-    mod = load('teleop_tui')
+    mod = load('project_tui')
     choices, calls = iter(['b', 'q']), []
     monkeypatch.setattr(sys, 'argv', ['tui'] + (['--execute'] if execute else []))
     monkeypatch.setattr(sys.stdin, 'isatty', lambda: False)
     monkeypatch.setattr('builtins.input', lambda _: next(choices))
-    monkeypatch.setattr(mod, 'hardware_status', lambda _: [])
     monkeypatch.setattr(mod, 'run_data_action', lambda *a: calls.append(a))
-    monkeypatch.setattr(mod, 'piper_args', lambda *a: pytest.fail('Started robot drivers'))
     assert mod.main() == 0
     assert calls[0][0] == 'bag-replay'
 
 
 def test_tui_replay_command_has_no_unfiltered_rosbag_play(monkeypatch, tmp_path):
-    mod = load('teleop_tui')
+    mod = load('project_tui')
     bag = tmp_path / 'episode.bag'
     bag.touch()
     values = iter([str(bag), '', '', '', '', '', ''])
     monkeypatch.setattr('builtins.input', lambda _: next(values))
     command = mod.data_command('bag-replay', '/unused')
     assert command[1].endswith('/replay_rosbag.py')
-    assert command[command.index('--mode') + 1] == 'robot'
+    assert command[command.index('--mode') + 1] == 'check'
     assert command[command.index('--source') + 1] == 'mux'
     assert command[command.index('--speed') + 1] == '1.0'
     assert command[command.index('--rules') + 1] == 'recording'
@@ -287,12 +285,6 @@ def test_whole_episode_default_and_rewind_frame_are_independent_of_segment_start
                         dict(full, rules=rules()))
 
 
-def test_replay_mux_route_is_available_without_starting_drivers():
-    mod = load('piper')
-    cfg = json.loads((ROOT / 'config/hardware.example.json').read_text())
-    command = mod.build_command('mux-vla', cfg)
-    assert command == ['bash', str(ROOT / 'workspaces/scripts/switch_robot_mux_with_status.sh'), 'vla']
-    assert load('teleop_tui').TELEOP_ACTIONS['8'][1] == 'mux-vla'
 
 
 def test_replay_bridge_fault_is_not_reported_as_success(monkeypatch):
@@ -452,24 +444,6 @@ def test_state_only_chunks_still_require_fresh_synchronized_follower_timestamps(
     assert not guard.queue
 
 
-def test_teleop_act_and_replay_share_one_driver_entrypoint_and_mux():
-    import xml.etree.ElementTree as ET
-    mod = load('piper')
-    cfg = json.loads((ROOT / 'config/hardware.example.json').read_text())
-    command = mod.build_command('robot', cfg)
-    assert command[:3] == ['roslaunch', 'robot_setup', 'start_robot_all.launch']
-    assert 'robot_control_mode:=teleop' in command
-    assert 'auto_enable:=true' in command and 'enable_follower_gravity:=true' in command
-    with pytest.raises(ValueError):
-        mod.build_command('robot-replay', cfg)
-    path = ROOT / 'src/zeno-wholebody-intervation/zeno-wholebody-robot/common/piper_ctrl/launch/piper_dual_robot.launch'
-    launch = ET.parse(path).getroot()
-    assert 'direct_replay' not in {a.attrib['name'] for a in launch.findall('arg')}
-    assert 'replay_joint_cmd' not in path.read_text()
-    actions = load('teleop_tui').TELEOP_ACTIONS
-    assert '9' not in actions
-    assert actions['1'][1] == 'robot'
-    assert actions['7'][1] == 'mux-teleop' and actions['8'][1] == 'mux-vla'
 
 
 @pytest.mark.parametrize('fault', [None, 'publisher', 'mux', 'subscriber', 'connection'])
@@ -517,7 +491,7 @@ def test_replay_feedback_requires_shared_driver_and_policy_mux_selection(fault):
     if fault == 'old-route':
         item['gripper_topic'] = '/robot/arm_left/replay_joint_cmd'
     elif fault == 'selection':
-        selected['left'] = '/teleop/arm_left/joint_states_single'
+        selected['left'] = '/previous/left/command'
     elif fault == 'disabled':
         item['driver_enabled'] = False
     elif fault == 'stale':

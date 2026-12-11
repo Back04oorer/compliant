@@ -20,43 +20,30 @@ def checkpoint(root):
     return path
 
 
-@pytest.mark.parametrize('mode', ['robot', 'dry-run', 'predictions'])
 @pytest.mark.parametrize('device', ['cpu', 'cuda'])
-def test_tui_offers_checkpoint_and_builds_one_test_command(monkeypatch, tmp_path, mode, device):
-    mod = load('teleop_tui')
+def test_tui_checks_checkpoint_without_commanding_joints(monkeypatch, tmp_path, device):
+    mod = load('project_tui')
     model = checkpoint(tmp_path)
     monkeypatch.setattr(mod, 'ROOT', tmp_path)
-    answers = iter(['', mode, device])
+    observation = tmp_path / 'observation.npz'
+    observation.touch()
+    answers = iter(['', str(observation), device])
     monkeypatch.setattr('builtins.input', lambda label: next(answers))
     command = mod.data_command('act-test', Path('/training/bin/python'))
-    assert command[:2] == ['/opt/piper-inference/bin/python', str(tmp_path/'scripts/test_rgb_act.py')]
     assert command[command.index('--checkpoint')+1] == str(model)
-    assert command[command.index('--mode')+1] == mode
+    assert command[1].endswith('/scripts/predict_rgb_act.py')
+    assert command[command.index('--observation-npz')+1] == str(observation)
     assert command[command.index('--device')+1] == device
-    assert ('--reset-to-first-frame' in command) is (mode != 'predictions')
-    assert not list((tmp_path/'outputs').glob('model_tests/*'))
-
-
-@pytest.mark.parametrize('answer', ['bad-mode', 'bad-device'])
-def test_tui_rejects_unknown_test_choices(monkeypatch, tmp_path, answer):
-    mod = load('teleop_tui')
-    checkpoint(tmp_path)
-    monkeypatch.setattr(mod, 'ROOT', tmp_path)
-    choices = iter(['', 'bad-mode', 'robot', 'cpu'] if answer == 'bad-mode' else ['', 'robot', 'bad-device', 'cpu'])
-    monkeypatch.setattr('builtins.input', lambda label: next(choices))
-    command = mod.data_command('act-test', '/training/bin/python')
-    assert command[command.index('--mode') + 1] == 'robot'
-    assert command[command.index('--device') + 1] == 'cpu'
+    assert '--reset-to-first-frame' not in command
 
 
 @pytest.mark.parametrize('execute', [False, True])
 def test_model_menu_dispatches_test_action(monkeypatch, execute):
-    mod = load('teleop_tui')
+    mod = load('project_tui')
     answers, calls = iter(['m', 'q']), []
     monkeypatch.setattr(sys, 'argv', ['tui'] + (['--execute'] if execute else []))
     monkeypatch.setattr(sys.stdin, 'isatty', lambda: False)
     monkeypatch.setattr('builtins.input', lambda label: next(answers))
-    monkeypatch.setattr(mod, 'hardware_status', lambda cfg: [])
     monkeypatch.setattr(mod, 'run_data_action', lambda *args: calls.append(args))
     monkeypatch.setattr(mod.subprocess, 'Popen', lambda *a, **kw: pytest.fail('TUI started a robot process'))
     assert mod.main() == 0
@@ -282,7 +269,7 @@ def test_ros_children_use_system_python_and_rebuild_environment(tmp_path, monkey
 
 @pytest.mark.parametrize('interrupted', [False, True])
 def test_tui_uses_container_inference_python_and_waits_for_shutdown(monkeypatch, interrupted):
-    mod = load('teleop_tui')
+    mod = load('project_tui')
     exists = Path.exists
     monkeypatch.setattr(Path, 'exists', lambda path: True if str(path) == '/.dockerenv' else exists(path))
     monkeypatch.setenv('PYTHONPATH', '/opt/ros/noetic/lib/python3/dist-packages')

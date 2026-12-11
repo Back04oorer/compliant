@@ -122,7 +122,7 @@ def test_feedback_requires_real_fresh_enabled_position_only_drivers(failure):
     obs, diagnostics, selected, gravity = telemetry()
     item = diagnostics["left"][0]
     if failure == "mux":
-        selected["left"] = "/teleop/arm_left/joint_states_single"
+        selected["left"] = "/previous/left/command"
     elif failure == "disabled":
         item["driver_enabled"] = False
     elif failure == "motor":
@@ -186,7 +186,7 @@ def test_dry_run_can_read_disabled_drivers_without_changing_mux_or_enabling_moto
         item["driver_enabled"] = False
         item["motor_enabled"] = [False] * 6
         item["gripper_enabled"] = False
-        selected[side] = "/teleop/arm_%s/joint_states_single" % side
+        selected[side] = "/previous/%s/command" % side
         gravity[side] = (False, 10.0)
     assert guard.feedback(obs, diagnostics, selected, gravity, 100.0, 10.0, require_control=False) == pose()
     with pytest.raises(ValueError, match="Mux"):

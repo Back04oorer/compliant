@@ -14,4 +14,3 @@ jobs:
       - run: python scripts/source_manifest.py --check
       - run: python -m pytest -q tests
       - run: PYTHONPATH=training/scripts python -m pytest -q training/tests
-      - run: python -m pytest -q src/zeno-wholebody-intervation/zeno-wholebody-robot/common/piper_ctrl/tests

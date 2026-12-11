@@ -1,32 +1,100 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>快速抓取训练 · PiPER</title><link rel="stylesheet" href="/fast-grasp/style.css">
-<script defer src="/fast-grasp/live.js"></script></head>
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NERO · 训练监视器</title>
+  <link rel="stylesheet" href="/fast-grasp/style.css"><script defer src="/fast-grasp/live.js"></script>
+</head>
 <body>
-<main>
-  <header><div><p class="project">PiPER <span>/</span> 强化学习</p><h1>快速抓取训练</h1>
-    <p class="settings">B 奖励 · 固定起点 home · 每组 8 个并行环境</p></div>
-    <div class="sync"><span id="sync">正在连接</span><time id="clock"></time></div></header>
-  <div class="runs" id="runs"></div>
-  <section class="panel chart"><div class="section-title"><div><h2>训练趋势</h2>
-    <p>按每 32 个完整回合统计</p></div>
-    <label>指标 <select id="metric"><option value="contact">双指接触率</option><option value="success">抓稳率</option><option value="lift">最高有效抬升</option></select></label></div>
-    <canvas id="curve" role="img" aria-label="两组训练趋势"></canvas>
-    <div class="legend"><span class="cnn">CNN</span><span class="dino">DINOv3</span><span>横轴为本次续训的完整回合数</span></div>
-  </section>
-  <section class="panel"><div class="section-title"><div><h2>最佳训练回放</h2><p id="clip-info">正在读取回放</p></div>
-    <select id="clip" aria-label="选择训练回放"></select></div>
-    <video id="player" controls playsinline preload="metadata" aria-label="最佳训练回放"></video>
-  </section>
-</main>
-<template id="card">
-  <article class="run"><div class="card-head"><div><h2 data-name></h2><p data-desc></p></div><span class="phase"></span></div>
-    <figure><img alt="并行环境 0 的训练相机画面"><figcaption>训练相机 · 环境 0</figcaption></figure>
-    <div class="stats"><div><span>累计环境步数</span><strong data-step>—</strong></div><div><span>采样与更新</span><b data-rate>—</b></div></div>
-    <progress value="0" max="1" aria-label="续训完成比例"></progress><p class="progress-note"></p>
-    <div class="measures"><div><span>双指接触</span><b data-contact>—</b></div><div><span>稳定抓起</span><b data-success>—</b></div><div><span>最高抬升</span><b data-lift>—</b></div></div>
-    <p class="window"></p><p class="heldout"></p>
-  </article>
-</template>
+  <header class="bar"><div class="wrap bar-inner">
+    <div class="brand"><i aria-hidden="true"></i>NERO <span>训练监视器</span></div>
+    <div class="connection"><span id="sync" role="status">正在连接</span><time id="clock"></time></div>
+  </div></header>
+  <main class="wrap">
+    <div class="page-title"><h1>桌面抓取训练</h1><p>MuJoCo <span> / </span> Pose PPO</p></div>
+    <nav class="replay-links" aria-label="实验回放">
+      <a id="upper-comparison-link" href="/comparisons/upper_ik_rl03_01/" hidden>上层 PPO 微调对照 · IK 与固定 RL</a>
+      <a id="cube-replay-link" href="/replays/d435_cube40_ik_01/student_replay.mp4" hidden>新场景 · 40 mm R3 方块 Student 抓取回放</a>
+      <a id="d435-replay-link" href="/replays/d435_right_30hz/" hidden>新场景 · D435i 顶视右臂 Teacher 与 Student 回放</a>
+      <a id="tracking-pair-link" href="/replays/tcp_tracking_03/" hidden>观看 30 组 IK 与 RL 同步轨迹对照</a>
+      <a id="grasp-replay-link" href="/replays/ppo_vertical_gpu_04/" hidden>观看原范围 PPO 的五次抓取回放</a>
+    </nav>
+    <section class="panel" aria-labelledby="training-runs-title">
+      <div class="section-title"><div><h2 id="training-runs-title">训练谱系</h2><p>分支标出续训 checkpoint 和相对上游的变更</p></div>
+        <button type="button" id="follow-run" class="quiet-button" aria-pressed="true">自动选择训练</button>
+      </div>
+      <p id="runs-message" class="wait">正在读取训练记录</p>
+      <div class="run-tree" id="run-tree" hidden>
+        <ul id="run-list" role="list" aria-labelledby="training-runs-title"></ul>
+      </div>
+    </section>
+    <section class="empty panel" id="empty"><h2 id="empty-title">正在连接训练服务</h2>
+      <div id="instructions" hidden><p>在项目根目录启动训练，新记录会自动出现。</p>
+      <code>python3 -m sim.piper_fast_grasp.train --live</code></div>
+    </section>
+    <article id="run" class="run panel" hidden>
+      <div class="section-title run-title"><div><h2 data-name>Pose PPO</h2><p class="run-id" data-desc></p></div><span class="phase"></span></div>
+      <details class="run-details">
+        <summary>配置与 checkpoint 来源</summary>
+        <dl>
+          <div><dt>来源 checkpoint</dt><dd><code id="source-checkpoint"></code>
+            <button type="button" id="parent-run" class="quiet-button" hidden></button></dd></div>
+          <div id="run-changes" hidden><dt>相对来源训练的变更</dt><dd></dd></div>
+          <div id="run-command" hidden><dt>启动命令</dt><dd><code></code></dd></div>
+          <div id="run-cwd" hidden><dt>工作目录</dt><dd><code></code></dd></div>
+        </dl>
+        <pre id="run-config" tabindex="0" aria-label="训练配置"></pre>
+      </details>
+      <div class="run-body">
+        <div class="camera">
+          <div class="camera-head"><select id="camera-source" aria-label="画面来源"><option value="policy">策略演示</option><option value="sample">训练采样</option></select><div class="switch" aria-label="相机视角">
+            <button type="button" data-view="frame" aria-pressed="true">斜侧</button><button type="button" data-view="top_frame" aria-pressed="false">俯视</button>
+          </div></div>
+          <figure><img alt="MuJoCo 训练环境画面"><span class="no-frame" id="camera-message">等待训练采样画面</span></figure>
+          <div class="camera-foot"><span>并行环境 0</span><span data-camera></span></div>
+        </div>
+        <div id="tracking-camera" class="camera" hidden>
+          <div class="camera-head">独立测试回放</div>
+          <video id="tracking-video" controls playsinline loop muted aria-label="末端跟踪斜侧与俯视回放" hidden></video>
+          <p id="tracking-wait" class="wait">评估回放待生成</p>
+          <div class="camera-foot">斜侧与俯视 · 青色为目标，橙色为实际夹爪中心</div>
+        </div>
+        <div class="telemetry">
+          <div class="row"><h3>训练进度</h3><span data-percent></span></div>
+          <p class="step"><strong data-step>—</strong><span> 环境步</span></p>
+          <progress value="0" max="1" aria-label="训练完成比例"></progress><p class="progress-note"></p>
+          <div class="row count"><span>采样速度</span><b data-rate>—</b></div>
+          <div class="row count"><span>已完成回合</span><b data-episodes>—</b></div>
+          <div id="tracking-results" hidden>
+            <div class="results"><h3>末端跟踪误差</h3><span class="window">固定验证指令</span></div>
+            <dl class="measures"><div><dt>平均位置误差</dt><dd data-pos>—</dd></div><div><dt>偏航误差</dt><dd data-yaw>—</dd></div><div><dt>倾斜误差</dt><dd data-tilt>—</dd></div></dl>
+            <p class="heldout" id="tracking-heldout"></p>
+            <p class="heldout" id="tracking-domain" hidden></p>
+            <p class="heldout" id="tracking-transfer" hidden></p>
+            <p class="heldout" id="tracking-continuation" hidden></p>
+          </div>
+          <div id="grasp-results"><div class="results"><h3>抓取表现</h3><span class="window"></span></div>
+          <dl class="measures"><div><dt data-contact-label>双指接触率</dt><dd data-contact>—</dd></div><div><dt>抓稳率</dt><dd data-success>—</dd></div><div><dt>最高有效抬升</dt><dd data-lift>—</dd></div></dl>
+          <div class="row count" data-liftoff-row hidden><span>夹持离桌 ≥ 1 cm（最近回合）</span><b data-liftoff>—</b></div>
+          <div class="row count"><span>首次抓稳中位数（已抓稳回合）</span><b data-grasp-time>—</b></div>
+          <p class="heldout"></p><p class="heldout" data-inner-eval hidden></p>
+          <p class="heldout" data-paired hidden></p></div>
+        </div>
+      </div>
+    </article>
+    <section id="trend" class="panel chart" hidden>
+      <div class="section-title"><div><h2>训练趋势</h2><p id="trend-note">按 32 个回合分组，包含当前分组</p></div>
+        <select id="metric" aria-label="趋势指标"><option value="contact">双指接触率</option><option value="success">抓稳率</option><option value="lift">最高有效抬升</option></select>
+      </div>
+      <p id="chart-wait" class="wait">等待第一个完整回合</p>
+      <canvas id="curve" role="img" aria-label="各回合分组的训练指标趋势"></canvas>
+      <div class="legend"><small>横轴 · 完整回合数</small></div>
+    </section>
+    <section id="replays" class="panel" hidden>
+      <div class="section-title"><div><h2>训练回放</h2><p id="clip-info"></p></div>
+        <select id="clip" aria-label="选择训练回放"></select></div>
+      <video id="player" controls playsinline preload="metadata" aria-label="已记录的训练回合"></video>
+    </section>
+  </main>
+
 </body></html>

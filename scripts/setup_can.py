@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Discover and configure four USB-CAN roles. No CAN frames or arm enable commands."""
+"""Discover and configure two NERO USB-CAN interfaces. No CAN frames or arm enable commands."""
 import argparse
 import json
 import os
@@ -9,7 +9,7 @@ import shlex
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-ROLES = ("robot_left_can", "robot_right_can", "teleop_left_can", "teleop_right_can")
+ROLES = ("robot_left_can", "robot_right_can")
 
 
 def inventory():
@@ -22,9 +22,8 @@ def inventory():
 
 
 def ensure_drivers_stopped(interfaces, proc_root=Path('/proc')):
-    drivers = ('piper_ctrl_', 'piper_teleop_', 'piper_gravity_', 'follower_gravity_')
-    launches = {'start_robot_all.launch', 'start_teleop_all.launch',
-                'piper_dual_robot.launch', 'piper_dual_teleop.launch'}
+    drivers = ('agx_arm_ctrl', 'agx_arm_node')
+    launches = {'start_single_agx_arm.launch.py', 'start_single_agx_arm_moveit.launch.py'}
     for path in proc_root.glob('[0-9]*/cmdline'):
         try:
             names = [Path(arg).name for arg in path.read_bytes().decode(errors='replace').split('\0') if arg]
@@ -43,21 +42,21 @@ def ensure_drivers_stopped(interfaces, proc_root=Path('/proc')):
 
 def plan(cfg, links):
     if cfg.get("hardware_reviewed") is not True:
-        raise ValueError("Set hardware_reviewed=true only after physically verifying all four arm roles.")
+        raise ValueError("Set hardware_reviewed=true only after physically verifying both NERO arms.")
     names = [cfg.get(role, "") for role in ROLES]
     ports = [cfg.get("can_usb_ports", {}).get(role, "") for role in ROLES]
-    if any(not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,14}", name) for name in names) or len(set(names)) != 4:
-        raise ValueError("Four unique valid CAN interface names are required.")
-    if any(not re.fullmatch(r"\d+-[\d.]+:\d+\.\d+", port) for port in ports) or len(set(ports)) != 4:
-        raise ValueError("Four unique verified USB interface paths are required (example: 1-2.3:1.0).")
+    if any(not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,14}", name) for name in names) or len(set(names)) != len(ROLES):
+        raise ValueError("Two unique valid CAN interface names are required.")
+    if any(not re.fullmatch(r"\d+-[\d.]+:\d+\.\d+", port) for port in ports) or len(set(ports)) != len(ROLES):
+        raise ValueError("Two unique verified USB interface paths are required (example: 1-2.3:1.0).")
     if type(cfg.get("can_bitrate")) is not int or cfg["can_bitrate"] != 1000000:
-        raise ValueError("This Piper profile requires CAN bitrate 1000000.")
+        raise ValueError("This NERO profile requires CAN bitrate 1000000.")
     commands, mapping = [], []
     occupied = {link["ifname"] for link in links}
     for role, name, port in zip(ROLES, names, ports):
         found = [link for link in links if link.get("usb_port") == port]
         if len(found) != 1:
-            raise ValueError(f"{role}: USB path {port} has {len(found)} CAN matches; all four must be present.")
+            raise ValueError(f"{role}: USB path {port} has {len(found)} CAN matches; both must be present.")
         link = found[0]
         current = link["ifname"]
         if name != current and name in occupied:
@@ -102,7 +101,7 @@ def main():
             print("PREVIEW ONLY. No interfaces changed; no robot commands sent.")
             return 0
         if not (args.drivers_stopped or args.check_drivers_stopped):
-            raise ValueError("Stop robot/leader/gravity controllers before activation; then pass --drivers-stopped.")
+            raise ValueError("Stop NERO controllers before activation; then pass --drivers-stopped.")
         # Recheck before the first mutation; refuse if interface state changed.
         if plan(cfg, inventory()) != (commands, mapping):
             raise ValueError("CAN inventory changed after preflight; review and retry.")
@@ -114,7 +113,7 @@ def main():
         if remaining:
             raise ValueError("Post-activation check failed: some interfaces are still down.")
         print(json.dumps(checked, indent=2))
-        print("PASS: four CAN interfaces up at 1 Mbit/s. This does NOT verify motor communication or enable arms.")
+        print("PASS: both NERO CAN interfaces up at 1 Mbit/s. This does NOT verify motor communication or enable arms.")
     except (ValueError, KeyError, TypeError, OSError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"CAN setup stopped: {exc}\nNo automatic rollback/reset. If activation began, inspect interfaces before retrying.\n")
     return 0

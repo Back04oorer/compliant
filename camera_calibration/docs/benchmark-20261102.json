@@ -1,0 +1,45 @@
+{
+  "opencv": "5.0.0",
+  "opencv_threads": 24,
+  "image": "live-20261023T160817.jpg",
+  "image_size": [
+    1600,
+    500
+  ],
+  "board": {
+    "columns": 7,
+    "rows": 5,
+    "square_mm": 38.0,
+    "marker_mm": 30.0,
+    "dictionary": "DICT_APRILTAG_25h9",
+    "legacy": false,
+    "reference_id": "stereo-charuco-7x5-38-a4-v1",
+    "reference_sha256": "6bb349f74152e87053736dc1077dbf37e637dcc176e6bcbedcb0d6070615656c",
+    "nominal_square_mm": 38.0
+  },
+  "repeats": 20,
+  "timing_scope": "Detection for all eyes sequentially, identical native pixels; two warm-ups excluded.",
+  "measurements": {
+    "exhaustive": {
+      "median_ms": 84.17012749123387,
+      "p95_ms": 89.27195850701537
+    },
+    "fast": {
+      "median_ms": 12.280339520657435,
+      "p95_ms": 13.389284249569755
+    }
+  },
+  "median_reduction_percent": 85.41009751715488,
+  "accuracy_comparison": [
+    {
+      "corners": 24,
+      "same_ids": true,
+      "maximum_corner_delta_px": 0.0
+    },
+    {
+      "corners": 24,
+      "same_ids": true,
+      "maximum_corner_delta_px": 0.0
+    }
+  ]
+}

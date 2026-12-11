@@ -30,7 +30,7 @@ def dataset_dir(tmp_path, dims=(28, 14)):
 
 
 def test_rgb_monocular_conversion_contract_and_preview_does_not_write(tmp_path, monkeypatch, capsys):
-    mod = load('teleop_tui')
+    mod = load('project_tui')
     session = session_dir(tmp_path)
     output = tmp_path / 'new dataset'
     task = 'pick $(do-not-run) and place'
@@ -52,7 +52,7 @@ def test_rgb_monocular_conversion_contract_and_preview_does_not_write(tmp_path, 
 
 
 def test_rgb_side_by_side_conversion_uses_crop_without_depth_model(tmp_path, monkeypatch):
-    mod = load('teleop_tui')
+    mod = load('project_tui')
     session = session_dir(tmp_path)
     calibration, metadata = tmp_path / 'calibration.json', tmp_path / 'processing.json'
     calibration.write_text('{}')
@@ -68,7 +68,7 @@ def test_rgb_side_by_side_conversion_uses_crop_without_depth_model(tmp_path, mon
 
 @pytest.mark.parametrize('condition', ['bad', 'active', 'missing-bag', 'existing-output'])
 def test_conversion_rejects_unsafe_inputs(tmp_path, monkeypatch, condition):
-    mod = load('teleop_tui')
+    mod = load('project_tui')
     session = session_dir(tmp_path)
     output = tmp_path / 'rgb'
     episode = session / 'episode_001'
@@ -90,7 +90,7 @@ def test_conversion_rejects_unsafe_inputs(tmp_path, monkeypatch, condition):
 
 @pytest.mark.parametrize('size', ['0x320', '640x-1', 'invalid'])
 def test_conversion_rejects_invalid_image_size(tmp_path, monkeypatch, size):
-    mod = load('teleop_tui')
+    mod = load('project_tui')
     prompts(monkeypatch, [session_dir(tmp_path), tmp_path / 'rgb', 'task', 'mono', '/mono/compressed', size, '800x600'])
     command = mod.data_command('convert-rgb', sys.executable)
     assert command[command.index('--image-width') + 1] == '800'
@@ -100,7 +100,7 @@ def test_conversion_rejects_invalid_image_size(tmp_path, monkeypatch, size):
 @pytest.mark.parametrize('dims,mode', [((14, 7), 'single'), ((28, 14), 'bimanual')])
 @pytest.mark.parametrize('action', ['act-smoke', 'act-train'])
 def test_act_reuses_standard_trainer_and_infers_arm_mode(tmp_path, monkeypatch, dims, mode, action):
-    mod = load('teleop_tui')
+    mod = load('project_tui')
     dataset = dataset_dir(tmp_path, dims)
     output = tmp_path / 'train'
     values = [dataset, output] + (['120', '4'] if action == 'act-train' else [])
@@ -117,7 +117,7 @@ def test_act_reuses_standard_trainer_and_infers_arm_mode(tmp_path, monkeypatch, 
 
 @pytest.mark.parametrize('condition', ['dimensions', 'existing-output', 'steps', 'batch'])
 def test_act_rejects_invalid_or_existing_outputs(tmp_path, monkeypatch, condition):
-    mod = load('teleop_tui')
+    mod = load('project_tui')
     dataset = dataset_dir(tmp_path, (42, 14) if condition == 'dimensions' else (28, 14))
     output = tmp_path / 'train'
     if condition == 'existing-output':
@@ -129,7 +129,7 @@ def test_act_rejects_invalid_or_existing_outputs(tmp_path, monkeypatch, conditio
 
 @pytest.mark.parametrize('fails', [False, True])
 def test_execute_checks_environment_and_clears_ros_python_paths(monkeypatch, fails):
-    mod = load('teleop_tui')
+    mod = load('project_tui')
     command = ['/training/bin/python', str(ROOT / 'scripts/train_act.py'), '--smoke']
     monkeypatch.setattr(mod, 'data_command', lambda *args: command)
     monkeypatch.setenv('PYTHONPATH', '/opt/ros/noetic/lib/python3/dist-packages')
@@ -159,17 +159,16 @@ def test_execute_checks_environment_and_clears_ros_python_paths(monkeypatch, fai
 @pytest.mark.parametrize('key,action', [('c', 'convert-rgb'), ('s', 'act-smoke'), ('t', 'act-train')])
 @pytest.mark.parametrize('execute', [False, True])
 def test_data_menu_dispatch_preserves_preview_mode_and_venv_symlink(tmp_path, monkeypatch, key, action, execute):
-    mod = load('teleop_tui')
+    mod = load('project_tui')
     python = tmp_path / 'venv/bin/python'
     python.parent.mkdir(parents=True)
     python.symlink_to(sys.executable)
     choices = iter([key, 'q'])
     calls = []
-    monkeypatch.setattr(sys, 'argv', ['teleop_tui', '--training-python', str(python)]
+    monkeypatch.setattr(sys, 'argv', ['project_tui', '--training-python', str(python)]
                         + (['--execute'] if execute else []))
     monkeypatch.setattr(sys.stdin, 'isatty', lambda: False)
     monkeypatch.setattr('builtins.input', lambda prompt: next(choices))
-    monkeypatch.setattr(mod, 'hardware_status', lambda cfg: [])
     monkeypatch.setattr(mod, 'run_data_action', lambda *args: calls.append(args))
     assert mod.main() == 0
     assert calls == [(action, python, execute)]

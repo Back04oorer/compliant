@@ -1,0 +1,19 @@
+<mujoco model="NERO Fast Grasp">
+  <compiler angle="radian" eulerseq="XYZ"/>
+  <option timestep="0.001" integrator="implicitfast"/>
+  <visual><quality offsamples="1"/></visual>
+  <default><geom friction="0.9 0.003 0.0001" condim="4"/></default>
+  <asset/>
+  <worldbody>
+    <light pos="0.35 -0.25 1.1" dir="0 0 -1"/>
+    <geom name="grasp_table" type="box" size=".58 .38 .025" pos=".25 0 -.025" rgba=".36 .35 .32 1" contype="1" conaffinity="12"/>
+    <camera name="grasp_top" pos=".32 0 .78" xyaxes="0 -1 0 1 0 0" fovy="64"/>
+    <camera name="grasp_detail" pos=".68 -.48 .32" xyaxes=".85 .53 0 -.22 .35 .91" fovy="38"/>
+    <body name="box" pos=".38 0 .018">
+      <freejoint name="box_free"/>
+      <geom name="grasp_box" type="box" size=".024 .015 .018" mass=".055" rgba=".95 .32 .06 1" contype="4" conaffinity="9"/>
+    </body>
+  </worldbody>
+  <equality><joint joint1="gripper_joint2" joint2="gripper_joint1" polycoef="0 -1 0 0 0"/></equality>
+  <actuator/>
+</mujoco>

@@ -107,7 +107,7 @@ class Trial:
         self.live_act = live_act
         self.command_topics = COMMAND_TOPICS
         self.mux_select = mux_select
-        self.mux_owned = set()
+        self.mux_owned = {}
         self.observations, self.ros, self.execute = observations, ros, execute
         self.publishers, self.selected_subscribers, self.event_log = publishers, selected_subscribers, event_log
         self.message_type = message_type
@@ -237,7 +237,7 @@ class Trial:
                     # Seed the policy input with a measured hold only after local ARM.
                     self.publish(measured)
                     for side, topic in COMMAND_TOPICS.items():
-                        self.mux_owned.add(side)
+                        self.mux_owned[side] = self.selected.get(side) or "__none"
                         self.selected[side] = None
                         self.selected[side] = self.mux_select(side, topic)
                     self.graph_checked = 0.0
@@ -251,18 +251,18 @@ class Trial:
                 self.stop("Mux handoff failed: " + str(exc))
                 raise
 
-    def restore_teleop(self):
+    def restore_mux(self):
         for side in tuple(self.mux_owned):
             try:
                 # Respect an operator's handoff to another input.
                 if self.selected.get(side) in (None, COMMAND_TOPICS[side]):
-                    topic = "/teleop/arm_%s/joint_states_single" % side
+                    topic = self.mux_owned[side]
                     self.selected[side] = self.mux_select(side, topic)
                     self.event("mux_restored", side=side, topic=topic)
-                self.mux_owned.remove(side)
+                del self.mux_owned[side]
             except Exception as exc:
                 self.event("mux_restore_failed", side=side, error=str(exc))
-                print("Could not restore teleop mux for %s: %s; use Teleop menu 7." % (side, exc), flush=True)
+                print("Could not restore the original mux input for %s: %s." % (side, exc), flush=True)
 
     def publish(self, command):
         if not self.execute:
@@ -329,7 +329,7 @@ class Trial:
             was_active = self.guard.active
             self.guard.stop(reason)
             if not was_active:
-                self.restore_teleop()
+                self.restore_mux()
                 return
             held = False
             try:
@@ -339,7 +339,7 @@ class Trial:
                 held = self.execute
             except Exception:
                 pass
-            self.restore_teleop()
+            self.restore_mux()
             self.event("stopped", reason=str(reason), measured_hold_sent=held)
             print(self.guard.reason + "; motor power is unchanged", flush=True)
 

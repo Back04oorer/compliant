@@ -334,7 +334,7 @@ def main():
           (plan['duration_s'], args.speed, plan['execution_seconds']), flush=True)
     print(('Space pauses/resumes; Enter returns slowly to episode frame zero and holds; Space restarts. q/Ctrl-C exits. '
            if rules else 'Enter stops; Ctrl-C exits. ') +
-          'Mux replay: follower feedback, driver and gravity checks apply; keep Teleop menu 1 drivers running. ARM selects policy; stop/exit restores teleop. No cameras needed.', flush=True)
+          'Mux replay: follower feedback, driver and gravity checks apply; requires the recorded PiPER ROS 1 driver graph. No cameras needed.', flush=True)
     args.states_only = True
     with managed_observer(args.output_dir, states_only=True) as url:
         args.observer_url = url

@@ -1,0 +1,31 @@
+<mujoco model="NERO Lift20 rounded cube under the fixed right-base D435i">
+  <compiler angle="radian" eulerseq="XYZ"/>
+  <option timestep="0.001" integrator="implicitfast"/>
+  <visual><quality offsamples="1"/></visual>
+  <default><geom friction="0.9 0.003 0.0001" condim="4"/></default>
+  <custom>
+    <numeric name="rounded_box" data=".020 .020 .020 .003"/>
+    <!-- Simulation approach pose, TCP at (-.205, -.245, .145) m. -->
+    <numeric name="home_joints" data="-1.39131 -.50451 1.94139 1.79382 .65721 .36969 1.16935"/>
+  </custom>
+  <asset>
+    <mesh name="cube_40mm_R3" file="../assets/cube_40mm_R3/cube_40mm_R3_pose_m.obj" maxhullvert="128"/>
+  </asset>
+  <worldbody>
+    <light pos="-.3 -.3 1.1" dir="0 0 -1"/>
+    <geom name="grasp_table" type="box" size=".58 .50 .025" pos="-.17 -.16 -.025" rgba=".36 .35 .32 1" contype="1" conaffinity="12"/>
+    <!-- D435i 947522072236, top_right session 20261130_145748_0a4b39a2.
+         Optical X and -Y give MuJoCo camera X and Y. Distortion is zero. -->
+    <camera name="grasp_top" pos="-.453533465 -.304205886 .682502615"
+            xyaxes=".056289985 -.997048185 .052214499 .965534163 .067672465 .251324925"
+            resolution="640 480" sensorsize="640 480" focalpixel="605.365906 604.718628"
+            principalpixel="-7.737244 -9.356873"/>
+    <camera name="grasp_detail" pos="-.58 -.70 .34" xyaxes=".8 -.6 0 .3 .4 .866" fovy="48"/>
+    <body name="box" pos="-.275 -.28 .020">
+      <freejoint name="box_free"/>
+      <geom name="grasp_box" type="mesh" mesh="cube_40mm_R3" mass=".055" rgba=".95 .32 .06 1" contype="4" conaffinity="9"/>
+    </body>
+  </worldbody>
+  <equality><joint joint1="gripper_joint2" joint2="gripper_joint1" polycoef="0 -1 0 0 0"/></equality>
+  <actuator/>
+</mujoco>

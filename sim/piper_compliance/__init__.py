@@ -1,1 +1,1 @@
-"""Shared Piper model, kinematics, and SoftMimic dashboard utilities."""
+"""NERO Fast Grasp dashboard server."""

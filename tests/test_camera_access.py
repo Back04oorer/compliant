@@ -62,7 +62,7 @@ def test_unmapped_device_uses_host_descriptor(monkeypatch):
 
 def test_tui_merges_host_cameras_with_existing_mappings(monkeypatch):
     import camera_access
-    mod=load('teleop_tui')
+    mod=load('project_tui')
     monkeypatch.setattr(mod.Path,'glob',lambda *args:[])
     monkeypatch.setattr(camera_access,'remote_devices',lambda:['/dev/video0','/dev/video2','/dev/video4'])
     assert mod.camera_devices()==['/dev/video0','/dev/video2','/dev/video4']
@@ -70,7 +70,7 @@ def test_tui_merges_host_cameras_with_existing_mappings(monkeypatch):
 
 def test_recording_accepts_unmapped_host_camera_and_checks_ownership(tmp_path, monkeypatch):
     import camera_access
-    mod=load('record_session')
+    mod=load('ros_cameras')
     monkeypatch.setattr(mod.Path,'is_char_device',lambda self:False)
     monkeypatch.setattr(camera_access,'remote_devices',lambda:['/dev/video4'])
     mod.ensure_camera_free('/dev/video4',tmp_path)

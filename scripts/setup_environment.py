@@ -33,30 +33,35 @@ def training_commands(python, venv, cuda_index):
 def check_ros_host():
     release = dict(line.split("=", 1) for line in Path("/etc/os-release").read_text().splitlines() if "=" in line)
     if release.get("ID", "").strip('"') != "ubuntu" or release.get("VERSION_ID", "").strip('"') != "20.04":
-        raise ValueError("ROS installer requires Ubuntu 20.04. On newer hosts use docker/Dockerfile.ros.")
+        raise ValueError("ROS installer requires Ubuntu 20.04. On newer hosts use docker/Dockerfile.ros1-data.")
     if not Path("/opt/ros/noetic/setup.bash").is_file():
-        raise ValueError("ROS Noetic base/repository missing. Use the official ROS image via docker/Dockerfile.ros first.")
+        raise ValueError("ROS Noetic base/repository missing. Use the official ROS image via docker/Dockerfile.ros1-data first.")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("target", choices=["ros", "training"])
+    parser.add_argument("target", choices=["ros", "ros1-data", "training"])
     parser.add_argument("--execute", action="store_true")
     parser.add_argument("--python", default="python3.10", help="Training only: Python 3.10-3.12 with venv support")
     parser.add_argument("--venv", type=Path, default=ROOT / ".venv-training")
     parser.add_argument("--torch-index", default="https://download.pytorch.org/whl/cu128")
     args = parser.parse_args()
     venv = args.venv.expanduser().resolve()
-    commands = ros_commands(os.geteuid() == 0) if args.target == "ros" else training_commands(args.python, venv, args.torch_index)
+    if args.target == "ros":
+        commands = [["docker", "build", "-f", "docker/Dockerfile.ros", "-t", "compliant-nero", "."]]
+    elif args.target == "ros1-data":
+        commands = ros_commands(os.geteuid() == 0)
+    else:
+        commands = training_commands(args.python, venv, args.torch_index)
     for command in commands:
         print(shlex.join(command), flush=True)
     if not args.execute:
         print("PREVIEW ONLY. Add --execute to install. No CAN/robot commands are executed.")
         return 0
     try:
-        if args.target == "ros":
+        if args.target == "ros1-data":
             check_ros_host()
-        else:
+        elif args.target == "training":
             if venv.exists():
                 raise ValueError("Refusing to modify an existing training environment; select a new --venv path.")
             version = json.loads(subprocess.check_output([args.python, "-c", "import json,sys; print(json.dumps(list(sys.version_info[:2])))"], text=True))

@@ -1,0 +1,49 @@
+{
+  "schema": "autograsp.board-print.v1",
+  "board": "stereo-charuco-7x5-38-a4-v1",
+  "board_json": "data/setup/calibration/new-board-20261023/a4-7x5-38/board.json",
+  "board_json_sha256": "6bb349f74152e87053736dc1077dbf37e637dcc176e6bcbedcb0d6070615656c",
+  "pdf": "data/setup/calibration/new-board-20261023/a4-7x5-38/stereo-charuco-7x5-38-a4-v1_A4.pdf",
+  "pdf_sha256": "e79c7e6a9fe53c4b98ff3b6a79ce2735e70c3fcd00b5b5032002f3fbaf13315b",
+  "note": "board.json still says NOT_PRINTED; it is a hash-bound design record and is not edited. This file records the print.",
+  "decision": {
+    "date": "2026-10-23",
+    "user_words": "update doc so that we use this instead",
+    "meaning": "This sheet replaces the paper 11x8 as the stereo calibration board.",
+    "relayed_by": "coordinator session audit-auto-grasp-pipeline"
+  },
+  "print": {
+    "date": "2026-10-23",
+    "printer": "the user's printer; make and model not recorded",
+    "scale": "100 %",
+    "evidence_type": "user-reported"
+  },
+  "check": {
+    "length": "100 mm reference bar",
+    "reading": "exactly 100 mm",
+    "user_words": "I have validated and put it on the table top already, the reference checker checks out, it is exactly 100mm",
+    "instrument": "not stated for this print (the user validated the earlier prints with a ruler)",
+    "evidence_type": "user-reported"
+  },
+  "mounting": {
+    "rigid_backing": false,
+    "state": "flat on the table top"
+  },
+  "detection": {
+    "date": "2026-10-23",
+    "distance_m": 0.552,
+    "shared_corners": [16, 24],
+    "of": 24,
+    "mode": "live, capture tool",
+    "commit": "4563587",
+    "reported_by": "coordinator session audit-auto-grasp-pipeline"
+  },
+  "frame": {
+    "file": "data/setup/calibration/new-board-20261023/a4-7x5-38/live-20261023T160817.jpg",
+    "sha256": "4e58c1bbea8ebb041411f1a59ecefb75796a79b908220b48504fdb78688413aa",
+    "source": "camera service http://127.0.0.1:8765/api/live.jpg, raw side-by-side 1600x500, no EXIF",
+    "saved": "2026-10-23T16:08:17+11:00 (file modification time of the coordinator's copy)",
+    "workspace_id": null,
+    "workspace_note": "The camera-service workspace id was not recorded with the frame."
+  }
+}

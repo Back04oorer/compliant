@@ -162,7 +162,7 @@ def test_permission_error_keeps_parent_and_manual_path_available(tmp_path, termi
 
 def test_plain_input_retries_only_the_current_field(monkeypatch, tmp_path):
     monkeypatch.setattr(ui, 'interactive', lambda: False)
-    mod = load('teleop_tui')
+    mod = load('project_tui')
     dataset = dataset_dir(tmp_path)
     output = tmp_path / 'new output'
     answers = iter([str(dataset), str(output), 'wrong', '0', '200', 'bad', '8'])
@@ -182,7 +182,7 @@ def test_plain_input_retries_only_the_current_field(monkeypatch, tmp_path):
 
 def test_invalid_session_and_json_can_be_reselected(tmp_path, monkeypatch):
     monkeypatch.setattr(ui, 'interactive', lambda: False)
-    mod = load('teleop_tui')
+    mod = load('project_tui')
     bad = session_dir(tmp_path / 'bad')
     (bad / 'episode_001/BAD_ROSBAG.txt').touch()
     good = session_dir(tmp_path / 'good')
@@ -198,14 +198,13 @@ def test_invalid_session_and_json_can_be_reselected(tmp_path, monkeypatch):
     assert command[command.index('--actfs-calibration-json') + 1] == str(valid)
 
 
-@pytest.mark.parametrize('action', ['c', 'm', 'b', 'k', 'r'])
+@pytest.mark.parametrize('action', ['c', 'm', 'b', 'k'])
 def test_form_cancellation_returns_to_menu_without_launch_or_extra_prompt(monkeypatch, action):
-    mod = load('teleop_tui')
+    mod = load('project_tui')
     monkeypatch.setattr('sys.argv', ['tui', '--execute'])
     monkeypatch.setattr('sys.stdin.isatty', lambda: False)
-    answers = iter([action, ':back', 'q'] if action == 'r' else [action, 'q'])
+    answers = iter([action, 'q'])
     monkeypatch.setattr('builtins.input', lambda _: next(answers))
-    monkeypatch.setattr(mod, 'hardware_status', lambda cfg: [])
     def cancel(*args, **kwargs): raise ui.Cancelled()
     for name in ('run_data_action', 'run_calibration_action'):
         monkeypatch.setattr(mod, name, cancel)

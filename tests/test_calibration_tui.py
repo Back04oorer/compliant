@@ -11,7 +11,7 @@ from test_tui_data import prompts
 
 
 def calibration_form(monkeypatch, tmp_path, changes=None):
-    mod = load("teleop_tui")
+    mod = load("project_tui")
     def select(top_only=False):
         assert top_only
         return {"top": "/dev/video4"}
@@ -109,7 +109,7 @@ def test_execute_isolates_ros_environment_and_waits_for_cleanup(monkeypatch, tmp
 
 @pytest.mark.parametrize("execute", [False, True])
 def test_menu_dispatch_keeps_venv_python_symlink(monkeypatch, tmp_path, execute):
-    mod = load("teleop_tui")
+    mod = load("project_tui")
     python = tmp_path / "venv/bin/python"
     python.parent.mkdir(parents=True)
     python.symlink_to(sys.executable)
@@ -117,7 +117,6 @@ def test_menu_dispatch_keeps_venv_python_symlink(monkeypatch, tmp_path, execute)
     monkeypatch.setattr(sys, "argv", ["tui", "--calibration-python", str(python)]
                         + (["--execute"] if execute else []))
     monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
-    monkeypatch.setattr(mod, "hardware_status", lambda cfg: [])
     calls = []
     monkeypatch.setattr(mod, "run_calibration_action", lambda *a: calls.append(a))
     assert mod.main() == 0
@@ -126,7 +125,7 @@ def test_menu_dispatch_keeps_venv_python_symlink(monkeypatch, tmp_path, execute)
 
 @pytest.mark.parametrize("interrupt", [False, True])
 def test_top_selection_uses_opencv_window_and_waits_for_release(monkeypatch, interrupt):
-    mod = load("teleop_tui")
+    mod = load("project_tui")
     monkeypatch.setattr(mod, "camera_devices", lambda: ["/dev/video0", "/dev/video4"])
     waits = []
     def communicate():
@@ -147,7 +146,7 @@ def test_top_selection_uses_opencv_window_and_waits_for_release(monkeypatch, int
                                   {"top": "/dev/video99"},
                                   {"top": "/dev/video4", "left": "/dev/video0"}])
 def test_top_selection_rejects_invalid_window_result(monkeypatch, chosen):
-    mod = load("teleop_tui")
+    mod = load("project_tui")
     monkeypatch.setattr(mod, "camera_devices", lambda: ["/dev/video0", "/dev/video4"])
     monkeypatch.setattr(mod.subprocess, "Popen", lambda *a, **kw: SimpleNamespace(
         returncode=0, communicate=lambda: (json.dumps(chosen), "")))
@@ -156,7 +155,7 @@ def test_top_selection_rejects_invalid_window_result(monkeypatch, chosen):
 
 
 def test_cancelled_top_window_stops_calibration_before_form_or_launch(monkeypatch):
-    mod = load("teleop_tui")
+    mod = load("project_tui")
     monkeypatch.setattr(mod, "camera_devices", lambda: ["/dev/video4"])
     calls = []
     def launch(command, **kwargs):
@@ -170,7 +169,7 @@ def test_cancelled_top_window_stops_calibration_before_form_or_launch(monkeypatc
 
 
 def camera_reader():
-    path = load("record_session").CAMERA_NODE
+    path = load("ros_cameras").CAMERA_NODE
     spec = importlib.util.spec_from_file_location("native_calibration_reader", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

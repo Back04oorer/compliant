@@ -1,0 +1,37 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "stereo-calibration"
+version = "0.1.0"
+description = "Guided ChArUco calibration for fisheye and pinhole cameras"
+requires-python = ">=3.12"
+dependencies = [
+  "numpy>=2.2,<3",
+  "opencv-contrib-python==5.0.0.93",
+  "fastapi>=0.115,<1",
+  "uvicorn>=0.34,<1",
+  "threadpoolctl>=3.6,<4",
+  "scipy>=1.14,<2",
+]
+
+[project.urls]
+Repository = "https://github.com/pairlab-usyd/camera_calibration"
+
+[project.scripts]
+stereo-calibrate = "stereo_calibration.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8,<10", "httpx>=0.28,<1", "ruff>=0.11,<1"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["stereo_calibration"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100

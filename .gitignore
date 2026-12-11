@@ -10,6 +10,12 @@ __pycache__/
 config/hardware.local.json
 workspaces/ws_robot/
 data/
+!/camera_calibration/tests/data/
+!/camera_calibration/stereo_calibration/data/
+/.foundationpose/
+/dual_arm_teleop/build/
+/dual_arm_teleop/install/
+/dual_arm_teleop/log/
 datasets/
 rosbag_data/
 outputs/

@@ -5,9 +5,8 @@ bimanual Piper RGB ACT contract: state28 and action14. It has no actuator
 publisher, robot service client, CAN access, mux switching, or execution flag.
 It does not start arm drivers, cameras, recording, or training.
 
-The separate [supervised execution adapter](08_rgb_act_execution.md) adds an
-explicit, locally armed command path. These prediction-only scripts remain
-unable to execute actions.
+Choose `m` in the project menu to run an existing PiPER checkpoint on a saved
+observation NPZ. The NERO driver and MoveIt use the [ROS 2 startup commands](01_startup.md).
 
 Both processes now run inside `piper-control`, with ROS Python 3.8 isolated from
 `/opt/piper-inference/bin/python` (Python 3.11). See [Docker inference setup](09_docker_inference.md).
@@ -65,89 +64,6 @@ for key in ("observation.image", "observation.left_wrist_image", "observation.ri
     observation[key] = (sample[key].numpy().transpose(1, 2, 0) * 255).round().astype(np.uint8)
 np.savez_compressed("observation.npz", **observation)
 ```
-
-## Live observations, still predictions only
-
-The container TUI **m. Test trained RGB ACT** asks for a checkpoint
-(Enter accepts the latest complete checkpoint), mode and device. Choose
-**predictions**, then **cuda** (default) or **cpu**, to run 10 predictions.
-It starts and stops its own
-read-only observer automatically. The managed `m` entry also starts missing
-camera feeds from `outputs/tui/inference_cameras.json`, reuses existing publishers,
-and stops only its own camera processes on exit. Configure the three roles with
-the standalone camera command below if there is no saved mapping or complete known live camera setup. The
-standalone `predict_rgb_act.py` and observer remain subscriber-only and require
-externally supplied camera streams. The manual observer instructions below remain
-available for standalone prediction commands.
-
-For initial camera setup, run this command inside the ROS container, adjusting
-devices to match the actual wrist/top views (use TUI **p** to identify them first):
-
-```bash
-cd /opt/piper
-source workspaces/scripts/use_robot.sh
-python3 scripts/start_rgb_cameras.py --camera left=/dev/video2 --camera right=/dev/video0 --camera top=/dev/video4
-```
-
-This saves the role mapping and starts the standard camera topics at the
-recording settings (680x480, 30 FPS), with no recorder or arm driver. Keep its
-terminal open; Ctrl-C stops only these camera processes. Close any earlier
-standalone camera/selection window first so its devices are free. The **p**
-preview can attach to these existing streams from another TUI terminal.
-
-Existing ROS camera and measured-state streams must already be available.
-The observer does not create them or enable motors. Use the shared follower
-drivers (**2 → 1**) for state feedback and keep their terminal running. Starting
-those drivers enables the followers. The predictions mode sends no robot
-commands, but requires fresh measured feedback from both followers.
-
-Missing live data is reported as HTTP 503 instead of being replaced by zeros or
-stale samples. Do not replay a whole rosbag into the robot ROS master: it also
-contains command topics.
-
-For the managed path, run `python3 scripts/teleop_tui.py --execute` **inside the
-container** and select **m**, confirm the checkpoint, then choose **predictions**
-and **cuda** or **cpu**. No host model environment or separately started observer is needed.
-
-For standalone diagnostics, start the observer in one container terminal:
-
-```bash
-cd /opt/piper
-source workspaces/scripts/use_robot.sh
-/usr/bin/python3 scripts/rgb_act_ros_observer.py
-```
-
-In another terminal in the **same container**:
-
-```bash
-cd /opt/piper
-curl -sS http://127.0.0.1:8766/health
-env -u PYTHONPATH -u PYTHONHOME /opt/piper-inference/bin/python scripts/predict_rgb_act.py \
-  --checkpoint outputs/experiment1_rgb_25_256_rgb_act_bf16/checkpoints/080000/pretrained_model \
-  --observer-url http://127.0.0.1:8766/observation \
-  --output-dir outputs/predictions/rgb_act_live_080000 \
-  --rate 1 --max-predictions 10
-```
-
-Use a new output directory each time. `--max-predictions 0` runs until Ctrl-C;
-CUDA is the default and shares GPU resources with any active training.
-Ctrl-C stops the observer/predictor only; neither process controls arm drivers.
-
-The observer's defaults are:
-
-| Input | ROS topic |
-|---|---|
-| Top | `/top_camera/image_raw/compressed` |
-| Left wrist | `/fisheye_left/usb_cam_node/image_raw/compressed` |
-| Right wrist | `/fisheye_right/usb_cam_node/image_raw/compressed` |
-| Left measured state | `/robot/arm_left/joint_states_single` |
-| Right measured state | `/robot/arm_right/joint_states_single` |
-
-It checks JPEG data, exact joint names/order, finite positions/efforts, and
-positive increasing header stamps. It selects matching samples from bounded
-histories, rejecting inter-stream skew over 50ms, source/receive ages over
-500ms, or inconsistent clocks. Invalid messages invalidate that stream until
-valid data arrives. Topic and timing overrides are listed by `--help`.
 
 ## Inspect results
 

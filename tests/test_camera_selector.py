@@ -123,7 +123,7 @@ def test_preview_attaches_to_recording_and_only_stops_its_own_camera(monkeypatch
     monkeypatch.setattr(mod,'configure_display',lambda:None)
     monkeypatch.setattr(mod.CameraSelection,'render',lambda self:None)
     monkeypatch.setattr(mod.subprocess,'Popen',lambda *args,**kwargs:process)
-    monkeypatch.setitem(sys.modules,'record_session',SimpleNamespace(
+    monkeypatch.setitem(sys.modules,'ros_cameras',SimpleNamespace(
         camera_command=lambda *args:['camera'],ensure_camera_free=opened.append,stop_cameras=stopped.extend))
     monkeypatch.setitem(sys.modules,'rospy',SimpleNamespace(init_node=lambda *a,**kw:None,
         Subscriber=subscribe,is_shutdown=lambda:False,signal_shutdown=lambda *a:None,

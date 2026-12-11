@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 import numpy as np
 from stable_baselines3.common.callbacks import BaseCallback
 
+from . import POSE_CONFIG
 from .demo import rollout, video_output
 
 
@@ -62,7 +63,10 @@ class BestRollouts(BaseCallback):
                 batch.mkdir()
                 for rank, (episode, actions) in enumerate(self.best, 1):
                     stem = f'rank_{rank:02d}'
-                    np.savez_compressed(batch/f'{stem}.npz', box_xy_yaw=episode['box_xy_yaw'], actions=actions)
+                    np.savez_compressed(batch/f'{stem}.npz', **POSE_CONFIG, contact_region='inner_pad' if self.replay_env.require_inner_contact else 'whole_finger',
+                                        reward=self.replay_env.reward_name if self.replay_env.liftoff_reward else 'legacy',
+                                        task='lift20' if self.replay_env.lift_target == .20 else 'grasp5',
+                                        box_xy_yaw=episode['box_xy_yaw'], actions=actions)
                     rows.append(dict(**episode, rank=rank, recording=f'{stem}.npz'))
                 index = dict(start_step=self.start_step, end_step=self.num_timesteps,
                              complete_episodes=self.completed, rollouts=rows)

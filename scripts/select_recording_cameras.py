@@ -148,7 +148,7 @@ def active_camera_topics(devices, publishers, get_param):
 
 
 def select_cameras(devices, preview_only=False, top_only=False):
-    from record_session import camera_command, ensure_camera_free, stop_cameras
+    from ros_cameras import camera_command, ensure_camera_free, stop_cameras
     import cv2
     import numpy as np
     import rospy

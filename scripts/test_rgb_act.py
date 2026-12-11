@@ -263,7 +263,7 @@ def preflight_trial(args):
     args.live_act = True
     guard = LiveACTGuard(config)
     print('LIVE ACT: live RGB/state -> policy mux input -> shared MIT follower drivers. J2/J3 use ±12.5 rad protocol bounds. '
-          'Other position, speed, tracking and watchdog checks remain active. Keep Teleop menu 1 drivers running; local ARM selects policy, stop/exit restores teleop.', flush=True)
+          'Other position, speed, tracking and watchdog checks remain active. Requires the recorded PiPER ROS 1 driver graph.', flush=True)
     print('Finite gripper model targets are clipped to configured bounds (0–0.08 m); NaN/Inf still stop ACT.', flush=True)
     validate_checkpoint_contract(args.checkpoint, config)
     if getattr(args, 'reset_to_first_frame', False):

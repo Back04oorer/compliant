@@ -162,13 +162,8 @@ include_directories(
 ## Mark executable scripts (Python etc.) for installation
 ## in contrast to setup.py, you can choose the destination
 catkin_install_python(PROGRAMS
-  scripts/launch_dynamic_rviz.py
-  scripts/launch_opp_gaze_bridge.py
-  scripts/opp_enable_when_hold_ready.py
-  scripts/opp_command_state_republisher.py
   scripts/realsense_preflight_check.py
   scripts/resolve_usb_video_device.py
-  scripts/startup_zero_via_topic.py
   scripts/top_usb_camera_node.py
   DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION}
 )

@@ -5,18 +5,16 @@ pytest.importorskip('gymnasium')
 mujoco = pytest.importorskip('mujoco')
 pytest.importorskip('cv2')
 
-from sim.piper_fast_grasp.env import FastGraspEnv, SCENE
+from sim.piper_fast_grasp.env import FastGraspEnv
 
 
-@pytest.mark.skipif(not (SCENE / 'mujoco/physics_nominal.xml').exists(),
-                    reason='requires the reconstructed v29 scene')
 def test_two_finger_alignment_is_symmetric_and_sensitive_to_yaw():
     env = FastGraspEnv()
     try:
         env.reset(seed=2)
         data = env.data
         for axis in (0, 1):
-            data.qpos[env.fingers] = env.model.geom_size[env.box, axis] + .003
+            data.qpos[env.fingers] = np.array([1, -1]) * (env.model.geom_size[env.box, axis] + .003)
             mujoco.mj_forward(env.model, data)
             p, q = data.site_xpos[env.pad_sites]
             center = (p + q) / 2
@@ -36,8 +34,6 @@ def test_two_finger_alignment_is_symmetric_and_sensitive_to_yaw():
         env.close()
 
 
-@pytest.mark.skipif(not (SCENE / 'mujoco/physics_nominal.xml').exists(),
-                    reason='requires the reconstructed v29 scene')
 def test_physical_lift_and_open_gripper_control():
     from sim.piper_fast_grasp.demo import rollout
 
@@ -45,8 +41,7 @@ def test_physical_lift_and_open_gripper_control():
     try:
         first, _ = env.reset(seed=2)
         repeated, _ = env.reset(seed=2)
-        for key in first:
-            np.testing.assert_array_equal(first[key], repeated[key])
+        np.testing.assert_array_equal(first, repeated)
         assert env.observation_space.contains(first)
         pick = rollout(env, 2)
         assert pick['success'] and pick['height_m'] >= .05 and pick['hold_s'] >= .25
@@ -58,8 +53,6 @@ def test_physical_lift_and_open_gripper_control():
         env.close()
 
 
-@pytest.mark.skipif(not (SCENE / 'mujoco/physics_nominal.xml').exists(),
-                    reason='requires the reconstructed v29 scene')
 def test_replay_uses_original_layout_and_actions():
     from contextlib import closing
     from sim.piper_fast_grasp.demo import geometry_actions, rollout
@@ -95,26 +88,94 @@ def test_rollout_ranking_prefers_success_then_speed_and_physical_progress():
         fast, success, lift, touch, miss]
 
 
-def test_drift_actor_cannot_see_box_pose_but_value_depends_on_it():
-    torch = pytest.importorskip('torch')
-    pytest.importorskip('stable_baselines3')
-    from gymnasium import spaces
-    from sim.piper_fast_grasp.drift import DriftPolicy
+def test_pose_policy_uses_simulation_state_and_needs_no_camera(monkeypatch):
+    from contextlib import closing
+    PPO = pytest.importorskip('stable_baselines3').PPO
 
-    obs_space = spaces.Dict({k: spaces.Box(-np.inf, np.inf, shape, np.float32) for k, shape in
-                             [('proprio', (16,)), ('box_pose', (7,)), ('patches', (80, 16))]})
-    with torch.random.fork_rng(devices=[]):
-        torch.manual_seed(18)
-        policy = DriftPolicy(obs_space, spaces.Box(-1., 1., (5,), np.float32), lambda _: .0003)
-        obs = {k: torch.randn(1, *space.shape) for k, space in obs_space.spaces.items()}
-        changed = dict(obs, box_pose=obs['box_pose'] + 1)
-        a, v, logp = policy(obs, deterministic=True)
-        b, w, logq = policy(changed, deterministic=True)
-        torch.testing.assert_close(a, b, rtol=0, atol=0)
-        torch.testing.assert_close(logp, logq, rtol=0, atol=0)
-        assert (v-w).abs().item() > 1e-5
-        torch.testing.assert_close(policy.predict_values(changed), w)
-        _, train_logp, _ = policy.evaluate_actions(changed, a)
-        torch.testing.assert_close(train_logp, logp)
-        visual = {k: t for k, t in obs.items() if k != 'box_pose'}
-        torch.testing.assert_close(policy.get_distribution(visual).mode(), a)
+    with closing(FastGraspEnv()) as env:
+        monkeypatch.setattr(env, 'render', lambda: pytest.fail('Policy requested camera pixels'))
+        obs, _ = env.reset(seed=2)
+        assert obs.shape == (25,) and obs.dtype == np.float32
+        np.testing.assert_allclose(obs[:7], env.data.joint('box_free').qpos)
+        np.testing.assert_allclose(obs[7:14], env.data.qpos[env.qa])
+        np.testing.assert_allclose(obs[14:21], env.data.qvel[env.dofs])
+        np.testing.assert_allclose(obs[21:23], env.data.qpos[env.fingers])
+        np.testing.assert_allclose(obs[23:], env.data.actuator_force[env.jaws])
+        policy = PPO('MlpPolicy', env, device='cpu', n_steps=8, batch_size=8)
+        action, _ = policy.predict(obs, deterministic=True)
+        next_obs, *_ = env.step(action)
+        np.testing.assert_allclose(next_obs[:7], env.data.joint('box_free').qpos)
+        assert env.renderer is None
+
+
+def test_lift20_requires_supported_grip_and_measures_acquisition_time():
+    from contextlib import closing
+    from sim.piper_fast_grasp.demo import geometry_actions
+    from sim.piper_fast_grasp.env import Lift20Env
+
+    with closing(Lift20Env()) as env:
+        for open_jaws in (False, True):
+            env.reset(seed=2)
+            assert env.first_grasp_s is None
+            for a in geometry_actions(env, open_jaws, raise_height=.24):
+                _, _, term, trunc, info = env.step(a)
+                if term or trunc:
+                    break
+            assert info['success'] == (not open_jaws)
+            if open_jaws:
+                assert info['first_grasp_s'] is None
+            else:
+                assert info['height_m'] >= .20 and info['hold_s'] >= .25
+                assert 0 < info['first_grasp_s'] < info['elapsed_s']
+
+
+def test_inner_pad_contact_rejects_back_tip_and_side_in_either_geom_order():
+    from contextlib import closing
+    from types import SimpleNamespace
+    from sim.piper_fast_grasp.env import Lift20Env
+
+    with closing(Lift20Env()) as env:
+        env.reset(seed=2)
+        for finger, site in enumerate(env.pad_sites):
+            rot = env.data.site_xmat[site].reshape(3, 3)
+            for finger_first in (True, False):
+                for local, normal, expected in (
+                    ([0, 0, 0], [0, 0, -1], True),
+                    ([0, 0, .008], [0, 0, 1], False),
+                    ([0, .009, 0], [0, 1, 0], False),
+                    ([.013, .009, 0], [0, 0, -1], False),
+                    ([0, -.02, 0], [0, 0, -1], False),
+                ):
+                    c = SimpleNamespace(geom1=env.pads[finger] if finger_first else env.box,
+                                        pos=env.data.site_xpos[site] + rot @ local,
+                                        frame=(1 if finger_first else -1) * (rot @ normal))
+                    assert bool(env._on_inner_pad(finger, c)) == expected
+
+
+@pytest.mark.parametrize('raise_height,expect_liftoff', [(0., False), (.24, True)])
+def test_lift20_reward_clock_stops_at_first_liftoff(raise_height, expect_liftoff):
+    from contextlib import closing
+    from sim.piper_fast_grasp.demo import geometry_actions
+    from sim.piper_fast_grasp.env import Lift20Env
+
+    with closing(Lift20Env()) as env:
+        env.reset(seed=2)
+        initial_reach = env.previous_reach
+        total = 0.
+        for action in geometry_actions(env, False, raise_height=raise_height):
+            _, reward, done, truncated, info = env.step(action)
+            total += reward
+            lift_time = info['first_liftoff_s']
+            charged = info['elapsed_s'] if lift_time is None else lift_time
+            expected = (env.previous_reach - initial_reach + env.previous_height
+                        + .05 * (info['first_grasp_s'] is not None) + .20 * (lift_time is not None)
+                        - .25 * charged + 2.25 * info['success'] - 3 * info['lost'])
+            assert total == pytest.approx(expected)
+            if done or truncated:
+                break
+        assert info['first_grasp_s'] is not None
+        assert (lift_time is not None) == expect_liftoff
+        if expect_liftoff:
+            assert info['first_grasp_s'] < lift_time < info['elapsed_s']
+        env.reset(seed=2)
+        assert env.first_liftoff_s is None and env.first_grasp_s is None

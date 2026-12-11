@@ -1,0 +1,43 @@
+{
+  "capture": "0dc10ab771c2",
+  "source_sha256": "6f1eddc07f6ee0dd5bfcecf9b1f52a27bf49ad839d787413f3b3745ece6eb187",
+  "eye": "left",
+  "origin": [
+    140,
+    50
+  ],
+  "description": "Original unscaled pixels. Coarse junction regions from visual inspection, not subpixel ground truth; the old postpass moves IDs 1 and 6 outside these regions.",
+  "board": {
+    "columns": 7,
+    "rows": 5,
+    "square_mm": 38.0,
+    "marker_mm": 30.0,
+    "dictionary": "DICT_APRILTAG_25h9",
+    "legacy": false,
+    "reference_id": "stereo-charuco-7x5-38-a4-v1",
+    "reference_sha256": "6bb349f74152e87053736dc1077dbf37e637dcc176e6bcbedcb0d6070615656c",
+    "nominal_square_mm": 38.0
+  },
+  "junction_regions": {
+    "1": [
+      [
+        234.8,
+        102.5
+      ],
+      [
+        237.5,
+        104.5
+      ]
+    ],
+    "6": [
+      [
+        185.5,
+        142.0
+      ],
+      [
+        188.5,
+        144.5
+      ]
+    ]
+  }
+}

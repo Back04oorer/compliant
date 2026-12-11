@@ -5,8 +5,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEST="${ROOT}/workspaces/ws_robot/src"
 ZENO="${ROOT}/src/zeno-wholebody-intervation/zeno-wholebody-robot"
 mkdir -p "${DEST}"
-for rel in common/piper_ctrl teleop_side/teleop_setup robot_side/robot_setup bridge robot_side/cam_calibration \
-           common/dm_drivers/dm_common common/dm_drivers/dm_hw common/dm_drivers/dm_controllers; do
+for rel in robot_side/robot_setup robot_side/cam_calibration; do
   name="${rel##*/}"
   source_path="${ZENO}/${rel}"
   if [[ -e "${DEST}/${name}" || -L "${DEST}/${name}" ]]; then

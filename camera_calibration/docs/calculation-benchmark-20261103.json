@@ -1,0 +1,320 @@
+{
+  "scope": "Local CPU, three repeated complete fits plus leave-one-view-out assessments per setting. Native points, identical settings/criteria; no image detection or persistence. Thread-control rounds are separate; wall time depends on host load.",
+  "opencv_threads": 24,
+  "baseline_blas_threads": 24,
+  "recorded_fixture": "tests/data/cardboard_training.json (12 views)",
+  "synthetic_fixture": "tests/synthetic.py observations(20, seed=42)",
+  "blas_control": [
+    {
+      "blas_threads": null,
+      "fixture": "recorded",
+      "median_seconds": 1.4289632859872654,
+      "max_seconds": 1.445974442991428,
+      "rms": [
+        0.2989435002035089,
+        0.18711322909856454,
+        0.29565509243166316
+      ],
+      "worst_shift_px": 5.5118953075528285,
+      "maximum_parameter_change": 0.0,
+      "same_removed_corner_ids": true,
+      "same_readiness_decision": true
+    },
+    {
+      "blas_threads": null,
+      "fixture": "synthetic",
+      "median_seconds": 40.47845025599236,
+      "max_seconds": 52.40579393799999,
+      "rms": [
+        2.145738225747031e-13,
+        2.336810756684652e-13,
+        1.9400154995554122e-05
+      ],
+      "worst_shift_px": 1.734191253369063e-06,
+      "maximum_parameter_change": 0.0,
+      "same_removed_corner_ids": true,
+      "same_readiness_decision": true
+    },
+    {
+      "blas_threads": 1,
+      "fixture": "recorded",
+      "median_seconds": 0.8045114959822968,
+      "max_seconds": 0.8183301539975218,
+      "rms": [
+        0.2989435002035089,
+        0.18711322909856454,
+        0.2956550924316907
+      ],
+      "worst_shift_px": 5.5118953075528285,
+      "maximum_parameter_change": 7.387979117368104e-13,
+      "same_removed_corner_ids": true,
+      "same_readiness_decision": true
+    },
+    {
+      "blas_threads": 1,
+      "fixture": "synthetic",
+      "median_seconds": 1.742263518011896,
+      "max_seconds": 1.7440783540077973,
+      "rms": [
+        2.1435859224562542e-13,
+        2.336958901445006e-13,
+        1.940015260353429e-05
+      ],
+      "worst_shift_px": 1.774571595779786e-06,
+      "maximum_parameter_change": 3.641185486458198e-08,
+      "same_removed_corner_ids": true,
+      "same_readiness_decision": true
+    },
+    {
+      "blas_threads": 4,
+      "fixture": "recorded",
+      "median_seconds": 0.8123583240085281,
+      "max_seconds": 0.8150695630174596,
+      "rms": [
+        0.2989435002035089,
+        0.18711322909856454,
+        0.29565509243163307
+      ],
+      "worst_shift_px": 5.5118953075528285,
+      "maximum_parameter_change": 9.734435479913373e-13,
+      "same_removed_corner_ids": true,
+      "same_readiness_decision": true
+    },
+    {
+      "blas_threads": 4,
+      "fixture": "synthetic",
+      "median_seconds": 1.7464768119971268,
+      "max_seconds": 1.7568120269861538,
+      "rms": [
+        2.1359277300392934e-13,
+        2.339919826994534e-13,
+        1.9400158750679297e-05
+      ],
+      "worst_shift_px": 1.7428008333886776e-06,
+      "maximum_parameter_change": 6.864065449363466e-08,
+      "same_removed_corner_ids": true,
+      "same_readiness_decision": true
+    }
+  ],
+  "opencv_thread_control": [
+    {
+      "threads": 24,
+      "fixture": "recorded",
+      "median_seconds": 0.8207153090042993,
+      "max_seconds": 0.8672083010023925,
+      "rms": [
+        0.2989435002035089,
+        0.18711322909856454,
+        0.29565509243166316
+      ],
+      "worst_shift_px": 5.5118953075528285,
+      "removed_corner_ids": {
+        "left": [
+          [
+            "d498030ebae7",
+            8
+          ],
+          [
+            "d498030ebae7",
+            13
+          ],
+          [
+            "d498030ebae7",
+            14
+          ],
+          [
+            "d498030ebae7",
+            19
+          ],
+          [
+            "d498030ebae7",
+            22
+          ],
+          [
+            "d628e5b3785c",
+            12
+          ],
+          [
+            "d628e5b3785c",
+            15
+          ],
+          [
+            "d628e5b3785c",
+            19
+          ],
+          [
+            "d628e5b3785c",
+            21
+          ]
+        ],
+        "right": []
+      }
+    },
+    {
+      "threads": 24,
+      "fixture": "synthetic",
+      "median_seconds": 4.783681030996377,
+      "max_seconds": 6.051337023003725,
+      "rms": [
+        2.145738225747031e-13,
+        2.336810756684652e-13,
+        1.9400154995554122e-05
+      ],
+      "worst_shift_px": 1.734191253369063e-06,
+      "removed_corner_ids": {
+        "left": [],
+        "right": []
+      }
+    },
+    {
+      "threads": 1,
+      "fixture": "recorded",
+      "median_seconds": 0.8698543569771573,
+      "max_seconds": 0.9011550880095456,
+      "rms": [
+        0.2989435002035089,
+        0.18711322909856454,
+        0.29565509243166316
+      ],
+      "worst_shift_px": 5.5118953075528285,
+      "removed_corner_ids": {
+        "left": [
+          [
+            "d498030ebae7",
+            8
+          ],
+          [
+            "d498030ebae7",
+            13
+          ],
+          [
+            "d498030ebae7",
+            14
+          ],
+          [
+            "d498030ebae7",
+            19
+          ],
+          [
+            "d498030ebae7",
+            22
+          ],
+          [
+            "d628e5b3785c",
+            12
+          ],
+          [
+            "d628e5b3785c",
+            15
+          ],
+          [
+            "d628e5b3785c",
+            19
+          ],
+          [
+            "d628e5b3785c",
+            21
+          ]
+        ],
+        "right": []
+      }
+    },
+    {
+      "threads": 1,
+      "fixture": "synthetic",
+      "median_seconds": 7.307234649983002,
+      "max_seconds": 7.358663894003257,
+      "rms": [
+        2.145738225747031e-13,
+        2.336810756684652e-13,
+        1.9400154995554122e-05
+      ],
+      "worst_shift_px": 1.734191253369063e-06,
+      "removed_corner_ids": {
+        "left": [],
+        "right": []
+      }
+    },
+    {
+      "threads": 4,
+      "fixture": "recorded",
+      "median_seconds": 0.8498141010059044,
+      "max_seconds": 0.8690164540021215,
+      "rms": [
+        0.2989435002035089,
+        0.18711322909856454,
+        0.29565509243166316
+      ],
+      "worst_shift_px": 5.5118953075528285,
+      "removed_corner_ids": {
+        "left": [
+          [
+            "d498030ebae7",
+            8
+          ],
+          [
+            "d498030ebae7",
+            13
+          ],
+          [
+            "d498030ebae7",
+            14
+          ],
+          [
+            "d498030ebae7",
+            19
+          ],
+          [
+            "d498030ebae7",
+            22
+          ],
+          [
+            "d628e5b3785c",
+            12
+          ],
+          [
+            "d628e5b3785c",
+            15
+          ],
+          [
+            "d628e5b3785c",
+            19
+          ],
+          [
+            "d628e5b3785c",
+            21
+          ]
+        ],
+        "right": []
+      }
+    },
+    {
+      "threads": 4,
+      "fixture": "synthetic",
+      "median_seconds": 6.3653584589774255,
+      "max_seconds": 6.769959305995144,
+      "rms": [
+        2.145738225747031e-13,
+        2.336810756684652e-13,
+        1.9400154995554122e-05
+      ],
+      "worst_shift_px": 1.734191253369063e-06,
+      "removed_corner_ids": {
+        "left": [],
+        "right": []
+      }
+    }
+  ],
+  "decision": "Limit BLAS to one thread within fit_snapshot only; restore its previous limits afterwards. Keep the detector and OpenCV thread defaults.",
+  "preview_comparison": {
+    "scope": "20 interleaved renders each on one identical 2560x720 recorded frame; includes JPEG encoding; excludes detection. Saved image and observations unchanged.",
+    "previous_outline": {
+      "median_ms": 2.6611784851411358,
+      "p95_ms": 2.9187470558099453
+    },
+    "edge_highlights": {
+      "median_ms": 3.194937002263032,
+      "p95_ms": 3.8111555986688472
+    }
+  }
+}

@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -eo pipefail
+cd "$(dirname "$(realpath "$0")")/dual_arm_teleop"
+
+main_menu() {
+  printf '\nBrian\n  1. 激活 CAN 口\n  2. teleop\n  q. 退出\n'
+}
+
+teleop_menu() {
+  printf '\nteleop\n  1. right follower\n  2. right leader\n  b. 返回\n'
+}
+
+case "${1:-}" in
+  --help|-h) main_menu; teleop_menu; exit 0 ;;
+  "") ;;
+  *) echo '用法：tui' >&2; exit 2 ;;
+esac
+
+while true; do
+  main_menu
+  read -rp '选择 > ' choice || exit 0
+  case "$choice" in
+    1) ./teleop right activate || continue ;;
+    2)
+      while true; do
+        teleop_menu
+        read -rp '选择 > ' choice || exit 0
+        case "$choice" in
+          1) role=follower ;;
+          2) role=leader ;;
+          b|B) break ;;
+          q|Q) exit 0 ;;
+          *) echo '请输入 1、2 或 b。'; continue ;;
+        esac
+        ./teleop right "$role" --require-up || continue
+      done ;;
+    q|Q) exit 0 ;;
+    *) echo '请输入 1、2 或 q。' ;;
+  esac
+done

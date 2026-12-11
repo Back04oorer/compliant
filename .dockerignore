@@ -2,6 +2,10 @@
 **/__pycache__
 **/.pytest_cache
 .venv*
+.foundationpose/
+dual_arm_teleop/build/
+dual_arm_teleop/install/
+dual_arm_teleop/log/
 **/*.egg-info
 .env
 **/*.key

@@ -21,11 +21,11 @@ def config_and_links():
     return cfg, links
 
 
-def test_can_four_roles_and_commands():
+def test_can_two_roles_and_commands():
     cfg, links = config_and_links()
     commands, mapping = load("setup_can").plan(cfg, links)
-    assert len(commands) == 12 and len(mapping) == 4
-    assert [m["target"] for m in mapping] == ["can_sl", "can_sr", "can_ml", "can_mr"]
+    assert len(commands) == 6 and len(mapping) == 2
+    assert [m["target"] for m in mapping] == ["can_left", "can_right"]
     assert all(command[:4] == ["ip", "link", "set", "dev"] for command in commands)
     assert not any("down" in command for command in commands)
 
@@ -42,11 +42,11 @@ def test_can_preflight_rejects_all_before_changes(error):
     elif error == "duplicate_name":
         cfg["robot_left_can"] = cfg["robot_right_can"]
     elif error == "collision":
-        links.append({"ifname": "can_sl"})
+        links.append({"ifname": "can_left"})
     elif error == "active_wrong":
         links[0]["flags"] = ["UP"]
     elif error == "bus_off":
-        links[0].update(ifname="can_sl", flags=["UP"])
+        links[0].update(ifname="can_left", flags=["UP"])
         links[0]["linkinfo"]["info_data"] = {"bittiming": {"bitrate": 1000000}, "state": "BUS-OFF"}
     else:
         cfg["can_bitrate"] = 500000
@@ -62,7 +62,7 @@ def test_can_active_correct_is_noop():
     assert load("setup_can").plan(cfg, links)[0] == []
 
 
-@pytest.mark.parametrize("execute,confirmed,expected_mutations", [(False, False, 0), (True, False, 0), (True, True, 12)])
+@pytest.mark.parametrize("execute,confirmed,expected_mutations", [(False, False, 0), (True, False, 0), (True, True, 6)])
 def test_can_cli_execution_boundary(tmp_path, monkeypatch, execute, confirmed, expected_mutations):
     mod = load("setup_can")
     cfg, links = config_and_links()
@@ -105,8 +105,8 @@ def test_can_automatic_guard(tmp_path, active):
     mod = load('setup_can')
     proc = tmp_path/'123'
     proc.mkdir()
-    command = b'python3\0/opt/piper/piper_ctrl_follower_node.py\0' if active == 'driver' else (
-        b'roslaunch\0robot_setup\0start_robot_all.launch\0' if active == 'launch' else b'python3\0teleop_tui.py\0')
+    command = b'python3\0/opt/piper/agx_arm_ctrl_node\0' if active == 'driver' else (
+        b'roslaunch\0robot_setup\0start_single_agx_arm_moveit.launch.py\0' if active == 'launch' else b'python3\0project_tui.py\0')
     (proc/'cmdline').write_bytes(command)
     receive = tmp_path/'net/can'
     receive.mkdir(parents=True)
@@ -135,7 +135,7 @@ def test_can_cli_automatic_guard_precedes_changes(tmp_path, monkeypatch, blocked
     calls = []
     def guard(interfaces):
         assert not calls
-        assert interfaces == ['can0','can1','can2','can3']
+        assert interfaces == ['can0','can1']
         if blocked:
             raise ValueError('CAN controller is running')
     monkeypatch.setattr(mod, 'ensure_drivers_stopped', guard)
@@ -147,7 +147,7 @@ def test_can_cli_automatic_guard_precedes_changes(tmp_path, monkeypatch, blocked
         assert calls == []
     else:
         assert mod.main() == 0
-        assert len(calls) == 12
+        assert len(calls) == 6
 
 
 def test_install_refuses_existing_environment(tmp_path):

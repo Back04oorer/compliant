@@ -11,103 +11,27 @@ from test_entrypoints import ROOT, load
 from test_tui_data import prompts, session_dir
 
 
-def test_all_nonempty_camera_combinations_only_require_selected_views():
-    mod = load('record_session')
-    base = {'profile_name': 'old', 'required_topics': ['/robot/state'],
-            'camera_streams': [{'image_base': '/old'}], 'hz_monitor_topics': ['/old']}
-    for count in (1, 2, 3):
-        for roles in itertools.combinations(mod.CAMERA_BASES, count):
-            cameras = {role: '/dev/video%d' % (index * 2) for index, role in enumerate(roles)}
-            profile = mod.recording_profile(base, cameras)
-            assert {stream['image_base'] for stream in profile['camera_streams']} == {mod.CAMERA_BASES[r] for r in roles}
-            assert profile['hz_monitor_topics'] == ['/robot/state'] + [mod.CAMERA_BASES[r] for r in roles]
-            assert all(not stream['camera_info_required'] for stream in profile['camera_streams'])
-    assert base['camera_streams'] == [{'image_base': '/old'}]
 
 
 @pytest.mark.parametrize('values', [[], ['unknown=/dev/video0'], ['left=/tmp/file'],
     ['left=/dev/video0','top=/dev/video0'], ['left=/dev/video0','left=/dev/video2']])
 def test_camera_selection_rejects_invalid_or_duplicate_devices(values):
     with pytest.raises(ValueError):
-        load('record_session').parse_cameras(values)
+        load('ros_cameras').parse_cameras(values)
 
 
-def test_record_entry_and_native_vs_output_size():
-    mod = load('record_session')
-    cameras = ['left=/dev/video0', 'top=/dev/video2']
-    command = load('piper').build_command('record', {}, 'test_task', cameras)
-    assert command[1] == str(ROOT / 'scripts/record_session.py')
-    assert command.count('--camera') == 2
-    assert command[command.index('--image-width') + 1] == '680'
-    assert command[command.index('--image-height') + 1] == '480'
-    camera = mod.camera_command('top', '/dev/video2', 680, 480)
-    assert '_image_width:=640' in camera and '_image_height:=480' in camera
-    assert '_output_width:=680' in camera and '_output_height:=480' in camera
-    assert '__ns:=/top_camera' in camera
-    assert '_auto_exposure:=true' in camera
 
 
-def test_record_waits_for_child_save_after_interrupt():
-    waits=[]
-    def wait():
-        waits.append(1)
-        if len(waits) == 1:
-            raise KeyboardInterrupt
-        return 0
-    assert load('record_session').wait_for_recording(SimpleNamespace(wait=wait)) == 0
-    assert len(waits) == 2
 
 
-@pytest.mark.parametrize('interrupted', [False, True])
-def test_recording_form_uses_visual_roles_instead_of_device_order(monkeypatch, interrupted):
-    mod=load('teleop_tui')
-    entries=[Path('/sys/class/video4linux/video0'),Path('/sys/class/video4linux/video2')]
-    monkeypatch.setattr(mod.Path,'glob',lambda self, pattern: entries)
-    monkeypatch.setattr(mod.Path,'is_char_device',lambda self: True)
-    monkeypatch.setattr(mod.Path,'read_text',lambda self: '0')
-    calls=[]
-    def communicate():
-        calls.append(1)
-        if interrupted and len(calls)==1:
-            raise KeyboardInterrupt
-        return json.dumps({'top':'/dev/video2','right':'/dev/video0'}), ''
-    def select(command, **kwargs):
-        assert command[-4:] == ['--device', '/dev/video0', '--device', '/dev/video2']
-        assert any('camera_window.sh' in item for item in command)
-        return SimpleNamespace(returncode=0, communicate=communicate)
-    monkeypatch.setattr(mod.subprocess, 'Popen', select)
-    prompts(monkeypatch,[''])
-    assert mod.recording_options() == ['--camera','top=/dev/video2','--camera','right=/dev/video0',
-                                      '--image-width','680','--image-height','480']
 
 
-@pytest.mark.parametrize('selected', [{}, {'left':'/dev/video99'},
-                                    {'left':'/dev/video0','right':'/dev/video0'},
-                                    {'other':'/dev/video0'}])
-def test_recording_form_rejects_invalid_visual_selection(monkeypatch, selected):
-    mod=load('teleop_tui')
-    monkeypatch.setattr(mod.Path,'glob',lambda self, pattern: [Path('/sys/class/video4linux/video0')])
-    monkeypatch.setattr(mod.Path,'is_char_device',lambda self: True)
-    monkeypatch.setattr(mod.Path,'read_text',lambda self: '0')
-    monkeypatch.setattr(mod.subprocess,'Popen',lambda *a,**kw:
-                        SimpleNamespace(returncode=0, communicate=lambda:(json.dumps(selected),'')))
-    with pytest.raises(ValueError, match='Invalid camera selection'):
-        mod.recording_options()
 
 
-def test_recording_form_cancellation_does_not_start_recording(monkeypatch):
-    mod=load('teleop_tui')
-    monkeypatch.setattr(mod.Path,'glob',lambda self, pattern: [Path('/sys/class/video4linux/video0')])
-    monkeypatch.setattr(mod.Path,'is_char_device',lambda self: True)
-    monkeypatch.setattr(mod.Path,'read_text',lambda self: '0')
-    monkeypatch.setattr(mod.subprocess,'Popen',lambda *a,**kw:
-                        SimpleNamespace(returncode=2, communicate=lambda:('', 'Camera selection cancelled.')))
-    with pytest.raises(mod.Cancelled, match='cancelled'):
-        mod.recording_options()
 
 
 def test_camera_ownership_check_prevents_reconfiguration(tmp_path, monkeypatch):
-    mod=load('record_session')
+    mod=load('ros_cameras')
     monkeypatch.setattr(mod.Path,'is_char_device',lambda self: True)
     fd=tmp_path/'123/fd'
     fd.mkdir(parents=True)
@@ -118,7 +42,7 @@ def test_camera_ownership_check_prevents_reconfiguration(tmp_path, monkeypatch):
 
 
 def test_conversion_uses_selected_camera_manifest(tmp_path, monkeypatch):
-    mod=load('teleop_tui')
+    mod=load('project_tui')
     session=session_dir(tmp_path)
     manifest={'width':680,'height':480,'image_topics':{'left':'/fisheye_left/usb_cam_node/image_raw/compressed',
                                                     'top':'/top_camera/image_raw/compressed'}}

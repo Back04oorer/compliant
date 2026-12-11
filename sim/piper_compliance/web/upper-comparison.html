@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NERO · 上层 PPO 微调对照</title><link rel="stylesheet" href="/fast-grasp/style.css"></head>
+<body class="upper-comparison"><header class="bar"><div class="wrap bar-inner"><div class="brand">NERO <span>抓取实验</span></div><a href="/fast-grasp/">返回训练看板</a></div></header>
+<main class="wrap"><div class="page-title"><h1>上层 PPO 微调对照</h1></div>
+<section class="panel"><div class="section-title"><div><h2>$count 个新摆位的抓取成功率</h2><p>两组从同一个 ppo_vertical_gpu_05 出发，分别配原 IK 和冻结的 lift20_domain_03。</p></div></div>
+<div class="report-table"><table><thead><tr><th>底层控制器</th><th>微调前</th><th>最终权重</th><th>组内变化</th></tr></thead><tbody>$rows</tbody></table></div>
+<div class="report-body">$findings</div></section>
+<section class="panel"><div class="section-title"><h2>训练与评估条件</h2></div><div class="report-body">
+<p>每组 $budget 个环境步，$updates 次 PPO 更新。两组并行训练，使用相同的初始上层权重、Adam 状态、训练种子、原场景、随机摆位范围及奖励。</p>
+<p>评估前固定全部摆位，从 X 33–43 cm、Y −9–9 cm、偏航 ±90° 均匀抽样。两组微调前后均用确定性动作，在原始 1 kHz MuJoCo 场景上逐个复测。成功要求双指内侧有效夹持、物体抬升 20 cm 并稳定保持 0.25 秒。</p></div></section>
+</main></body></html>

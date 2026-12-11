@@ -6,10 +6,6 @@
     <arg name="marker_size" default="0.0564" />
     <arg name="marker_separation" default="0.0057" />
 
-    <!-- <include file="$(find piper_ctrl)/launch/piper_dual_robot_rviz.launch">
-        <arg name="enable_default_tf" value="false" />
-    </include> -->
-
     <!-- 目标板位姿检测-->
     <include file="$(find cam_calibration)/launch/detect_target.launch">
         <arg name="node_prefix" default="left" />

@@ -7,7 +7,7 @@ import signal
 import subprocess
 import time
 
-from record_session import CAMERA_BASES, ROOT, camera_command, ensure_camera_free, parse_cameras, stop_cameras
+from ros_cameras import CAMERA_BASES, ROOT, camera_command, ensure_camera_free, parse_cameras, stop_cameras
 
 
 def live_camera_settings(master):

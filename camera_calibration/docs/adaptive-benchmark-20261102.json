@@ -1,0 +1,24 @@
+{
+  "training_views": 12,
+  "omission_refits_per_assessment": 12,
+  "runs": [
+    {
+      "fit_seconds": 0.09768833097768947,
+      "stability_seconds": 0.8831053790054284,
+      "total_seconds": 0.9807937099831179
+    },
+    {
+      "fit_seconds": 0.0672998079971876,
+      "stability_seconds": 0.7583941149932798,
+      "total_seconds": 0.8256939229904674
+    },
+    {
+      "fit_seconds": 0.06616402001236565,
+      "stability_seconds": 0.8290284389804583,
+      "total_seconds": 0.895192458992824
+    }
+  ],
+  "total_median_seconds": 0.895192458992824,
+  "total_max_seconds": 0.9807937099831179,
+  "scope": "Same recorded native observations and fitting settings; local CPU, excluding image detection and disk persistence. Hardware/load dependent."
+}

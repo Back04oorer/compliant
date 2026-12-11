@@ -1,13 +1,12 @@
-"""SoftMimic training dashboard, evaluation replay, and Isaac live proxy."""
+"""Serve the NERO Fast Grasp training dashboard."""
 import argparse
 import json
 import mimetypes
 import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit, parse_qs
-from urllib.request import Request, urlopen
-from urllib.error import HTTPError, URLError
+from time import monotonic, sleep
+from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 WEB = Path(__file__).with_name("web")
@@ -15,26 +14,46 @@ WEB = Path(__file__).with_name("web")
 
 def public_files():
     # Exact routes prevent exposing repository files, checkpoints or directory listings.
-    files = {"/": WEB / "softmimic.html", "/index.html": WEB / "softmimic.html",
-             "/style.css": WEB / "style.css"}
-    files['/softmimic.html'] = WEB / 'softmimic.html'
-    files['/softmimic.js'] = WEB / 'softmimic.js'
-    files['/softmimic.css'] = WEB / 'softmimic.css'
-    for name in ('replay.html', 'replay.js', 'replay.css', 'soft-live.html', 'soft-live.js', 'vendor/three.module.js', 'vendor/three.core.js'):
-        files['/'+name] = WEB / name
-    files['/media/replay.json'] = ROOT / 'outputs/piper_compliance/softmimic_official/replay/data.json'
-    for name in ('manifest.json', 'force_0.5.json', 'force_1.json', 'force_2.json', 'force_3.json', 'force_5.json'):
-        files['/media/rollouts/'+name] = ROOT / 'outputs/piper_compliance/softmimic_official/replay/forces' / name
-    for name in ('base_link', 'gripper_base', *[f'link{i}' for i in range(1,9)]):
-        files[f'/meshes/{name}.STL'] = ROOT / f'src/piper_ros/src/piper_description/meshes/{name}.STL'
-    files['/media/softmimic_progress.json'] = ROOT / 'outputs/piper_compliance/softmimic_official/train/progress.json'
-    evaluations = ROOT / 'outputs/piper_compliance/softmimic_official/evaluations'
-    for report in evaluations.glob('*/report.json'):
-        for name in ('report.json', 'summary.csv', 'xyz_positive.png', 'xyz_negative.png', 'bias_diagnosis.png'):
-            files[f'/media/evaluations/{report.parent.name}/{name}'] = report.parent / name
-    for route, name in (('/fast-grasp/', 'fast-grasp.html'), ('/fast-grasp', 'fast-grasp.html'),
-                        ('/fast-grasp/style.css', 'fast-grasp.css'), ('/fast-grasp/live.js', 'fast-grasp.js')):
-        files[route] = WEB/name
+    page = WEB / "fast-grasp.html"
+    files = {
+        "/": page,
+        "/index.html": page,
+        "/fast-grasp": page,
+        "/fast-grasp/": page,
+        "/fast-grasp/style.css": WEB / "fast-grasp.css",
+        "/fast-grasp/live.js": WEB / "fast-grasp.js",
+    }
+    recording = ROOT / "outputs/lift20/ppo_vertical_gpu_04/replays/grasp.mp4"
+    comparison = ROOT / "outputs/comparisons/upper_ik_rl03_01"
+    if (comparison / "report.html").is_file() and not comparison.is_symlink():
+        prefix = "/comparisons/upper_ik_rl03_01/"
+        for route, name in (("", "report.html"), ("cases.csv", "cases.csv")):
+            path = comparison / name
+            if path.is_file() and path.resolve().is_relative_to(comparison.resolve()):
+                files[prefix + route] = path
+    if recording.is_file():
+        files["/replays/ppo_vertical_gpu_04/"] = WEB / "original-range-replay.html"
+        files["/replays/ppo_vertical_gpu_04/grasp.mp4"] = recording
+    cube_replay = ROOT / "outputs/pose_student/d435_cube40_ik_01/student_replay.mp4"
+    if cube_replay.is_file() and cube_replay.resolve() == cube_replay:
+        files["/replays/d435_cube40_ik_01/student_replay.mp4"] = cube_replay
+    d435 = ROOT / "outputs/pose_student/d435_right_30hz"
+    recordings = ("top_replay.mp4", "student_replay.mp4")
+    if all((d435 / name).is_file() and (d435 / name).resolve().is_relative_to(d435.resolve())
+           for name in recordings) and not d435.is_symlink():
+        prefix = "/replays/d435_right_30hz/"
+        files[prefix] = WEB / "d435-replay.html"
+        files.update({prefix + name: d435 / name for name in recordings})
+    prefix = "/replays/tcp_tracking_03/"
+    paired = ROOT / "outputs/tcp_tracking/lift20_domain_03/paired_30"
+    if (paired / "metrics.json").is_file():
+        files[prefix] = WEB / "paired-tracking.html"
+        files[prefix + "compare.js"] = WEB / "paired-tracking.js"
+        files[prefix + "compare.css"] = WEB / "paired-tracking.css"
+        files[prefix + "metrics.json"] = paired / "metrics.json"
+        for number in range(1, 31):
+            name = f"case_{number:02d}.webm"
+            files[prefix + name] = paired / name
     return files
 
 
@@ -48,95 +67,61 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(encoded)
 
-    def do_POST(self):
-        operations = {f'/api/soft-live/{op}': op for op in ('create', 'step', 'close')}
-        operation = operations.get(urlsplit(self.path).path)
-        if operation is None:
-            self.send_error(501)
-            return
-        origin = self.headers.get("Origin")
-        if origin and urlsplit(origin).netloc != self.headers.get("Host"):
-            self.send_json({"error": "Cross-origin simulation commands are not allowed"}, 403)
-            return
-        try:
-            length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 4096 or self.headers.get_content_type() != "application/json":
-                raise ValueError("Expected a JSON object of at most 4096 bytes")
-            payload = json.loads(self.rfile.read(length))
-            if not isinstance(payload, dict):
-                raise ValueError("Expected a JSON object")
-            try:
-                request = Request('http://127.0.0.1:8766/' + operation, data=json.dumps(payload).encode(),
-                                  headers={'Content-Type': 'application/json'})
-                with urlopen(request, timeout=12) as response:
-                    self.send_json(json.load(response))
-            except HTTPError as error:
-                self.send_json(json.load(error), error.code)
-            except URLError:
-                self.send_json({'error': 'Isaac 实时服务未就绪，请稍后重新连接'}, 503)
-        except KeyError:
-            self.send_json({"error": "Simulation session expired; reconnect to start again"}, 410)
-        except (ValueError, TypeError, UnicodeError) as error:
-            self.send_json({"error": str(error)}, 400)
-        except (RuntimeError, TimeoutError) as error:
-            self.send_json({"error": str(error) or "Simulation request timed out"}, 503)
-        except (BrokenPipeError, ConnectionResetError):
-            pass
-        except Exception:
-            self.log_error("Live simulation failed; check rendering runtime and policy")
-            self.send_json({"error": "Simulation unavailable; check server rendering logs"}, 503)
-
     def do_HEAD(self):
         self.do_GET()
 
+    def policy_stream(self, route, run_dir, key):
+        from sim.piper_fast_grasp.monitor import select_run
+        selected = select_run(ROOT, run_dir, key)
+        name = 'policy_side.jpg' if route.endswith('/side.mjpg') else 'policy_top.jpg'
+        path = selected.path/name if selected else None
+        if path is None or not path.is_file() or not path.resolve().is_relative_to(selected.path):
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header('Content-Type', 'multipart/x-mixed-replace; boundary=frame')
+        self.send_header('X-Accel-Buffering', 'no')
+        self.end_headers()
+        if self.command == 'HEAD':
+            return
+        stamp = None
+        last = monotonic()
+        try:
+            while monotonic()-last < 5:
+                current = path.stat().st_mtime_ns
+                if current != stamp:
+                    frame = path.read_bytes()
+                    header = f'--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {len(frame)}\r\n\r\n'
+                    self.wfile.write(header.encode() + frame + b'\r\n')
+                    self.wfile.flush()
+                    stamp, last = current, monotonic()
+                sleep(.008)
+            self.wfile.write(b'--frame--\r\n')
+        except (BrokenPipeError, ConnectionResetError, FileNotFoundError):
+            pass
+
     def do_GET(self):
-        route = urlsplit(self.path).path
-        if route == '/api/fast-grasp':
-            from sim.piper_fast_grasp.monitor import snapshot
+        url = urlsplit(self.path)
+        route = url.path
+        key = parse_qs(url.query, keep_blank_values=True).get('run', [None])[0]
+        run_dir = getattr(self.server, 'run_dir', None)
+        if route in ('/media/policy/side.mjpg', '/media/policy/top.mjpg'):
+            self.policy_stream(route, run_dir, key)
+            return
+        if route in ('/api/fast-grasp', '/api/fast-grasp/runs'):
+            from sim.piper_fast_grasp.monitor import catalog, snapshot
             try:
-                self.send_json(snapshot(ROOT))
+                body = catalog(ROOT, run_dir) if route.endswith('/runs') else snapshot(ROOT, run_dir, key)
+                self.send_json(body)
             except (OSError, ValueError, KeyError, TypeError):
                 self.send_json({'error': '训练记录暂不可用'}, 503)
-            return
-        run = parse_qs(urlsplit(self.path).query).get('run', [None])[0]
-        chart_match = re.fullmatch(r'/api/training-charts/([0-5])\.png', route)
-        if chart_match:
-            from .training_curves import TAGS, chart_png, training_curves
-            try:
-                data = training_curves(ROOT / 'outputs/piper_compliance/softmimic_official').read(run)
-                index = int(chart_match.group(1))
-                body = chart_png(index, tuple(tuple(row) for row in data['series'][TAGS[index]]), data['run'])
-            except KeyError:
-                self.send_error(404, 'Unknown training run')
-                return
-            except (ImportError, OSError, ValueError):
-                self.send_error(503, 'Training chart temporarily unavailable')
-                return
-            self.send_response(200)
-            self.send_header('Content-Type', 'image/png')
-            self.send_header('Content-Length', str(len(body)))
-            self.end_headers()
-            if self.command != 'HEAD':
-                self.wfile.write(body)
-            return
-        if route == '/api/training-curves':
-            from .training_curves import training_curves
-            try:
-                data = training_curves(ROOT / 'outputs/piper_compliance/softmimic_official').read(run)
-                self.send_json(data)
-            except KeyError:
-                self.send_json({'error': '找不到该训练 run'}, 404)
-            except ImportError:
-                self.send_json({'error': '曲线需要 TensorBoard；请使用 .venv-softmimic/bin/python 启动网页服务'}, 503)
-            except (OSError, ValueError) as error:
-                self.send_json({'error': f'训练日志暂不可用：{error}'}, 503)
             return
         files = public_files()
         path = files.get(route)
         if route.startswith('/media/fast-grasp/'):
             from sim.piper_fast_grasp.monitor import media
-            path = media(ROOT, route)
-            if path and path.name == 'frame.jpg' and path.is_file():
+            path = media(ROOT, route, run_dir, key)
+            if path and path.suffix == '.jpg' and path.is_file():
                 frame = path.read_bytes()  # Writer replaces this file between frames.
                 self.send_response(200)
                 self.send_header('Content-Type', 'image/jpeg')
@@ -194,8 +179,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def end_headers(self):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cache-Control", "no-store")
-        ancestors = "'self'" if urlsplit(self.path).path == '/replay.html' else "'none'"
-        self.send_header("Content-Security-Policy", f"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'self'; frame-ancestors {ancestors}")
+        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'self'; frame-ancestors 'none'")
         super().end_headers()
 
 
@@ -203,9 +187,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", default=8765, type=int)
+    parser.add_argument("--run-dir", type=Path, help="Include this output directory and open it by default")
     args = parser.parse_args()
     with ThreadingHTTPServer((args.host, args.port), DashboardHandler) as server:
-        print(f"Piper SoftMimic dashboard: http://{args.host}:{args.port}", flush=True)
+        server.run_dir = args.run_dir.resolve() if args.run_dir else None
+        print(f"NERO Fast Grasp dashboard: http://{args.host}:{args.port}", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

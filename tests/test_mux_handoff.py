@@ -32,16 +32,16 @@ def setup_trial(monkeypatch, mode='act', execute=True):
     trial = mod.Trial(cfg, observations, ros, execute, pubs, {}, events,
                       lambda: SimpleNamespace(header=SimpleNamespace()), mux_select=select, **kwargs)
     trial.diagnostics, trial.gravity = diagnostics, gravity
-    trial.selected = {s: '/teleop/arm_%s/joint_states_single' % s for s in mod.STATE_TOPICS}
+    trial.selected = {s: '/previous/%s/command' % s for s in mod.STATE_TOPICS}
     trial.check_graph = lambda now: None  # Exclusive graph/driver checks have separate coverage.
     return mod, trial, now, calls, sent
 
 
 @pytest.mark.parametrize('mode', ['act', 'recording', 'chunk-replay'])
 @pytest.mark.parametrize('execute', [False, True])
-def test_local_arm_switches_shared_mux_and_stop_restores_teleop(monkeypatch, mode, execute):
+def test_local_arm_switches_shared_mux_and_stop_restores_original_input(monkeypatch, mode, execute):
     mod, trial, now, calls, sent = setup_trial(monkeypatch, mode, execute)
-    assert trial.status()['ready']  # Default teleop selection does not block ARM.
+    assert trial.status()['ready']  # Previous selection does not block ARM.
     trial.tick()
     trial.stop('idle client quit')
     assert not calls and not sent
@@ -55,7 +55,7 @@ def test_local_arm_switches_shared_mux_and_stop_restores_teleop(monkeypatch, mod
     trial.stop('operator exit')
     assert not trial.guard.active and not trial.mux_owned
     if execute:
-        assert set(calls[2:]) == {(s, '/teleop/arm_%s/joint_states_single' % s) for s in mod.STATE_TOPICS}
+        assert set(calls[2:]) == {(s, '/previous/%s/command' % s) for s in mod.STATE_TOPICS}
         assert len(sent) == 4  # ARM hold and stop hold, one per arm.
     else:
         assert not calls and not sent
@@ -78,7 +78,7 @@ def test_partial_handoff_failure_disarms_and_rolls_back_attempted_arms(monkeypat
     assert not trial.guard.active and not trial.mux_owned
     attempted = {'left'} if failed_side == 'left' else {'left', 'right'}
     for side in attempted:
-        assert calls.count((side, '/teleop/arm_%s/joint_states_single' % side)) == 1
+        assert calls.count((side, '/previous/%s/command' % side)) == 1
     trial.tick()
     assert not trial.guard.active
 
@@ -109,17 +109,17 @@ def test_pause_keeps_policy_mux_and_manual_takeover_stops_without_writing(monkey
     trial.replay_key('pause')
     assert trial.guard.phase == 'paused' and len(calls) == 2
     before = len(sent)
-    trial.selected['left'] = '/intervention/teleop_handoff/arm_left/joint_states_single'
+    trial.selected['left'] = '/other/left/command'
     now[0] += .01
     trial.tick()
     assert not trial.guard.active
     assert len(sent) == before  # No hold or model command after takeover.
-    assert calls[2:] == [('right', '/teleop/arm_right/joint_states_single')]
+    assert calls[2:] == [('right', '/previous/right/command')]
     trial.tick()
     assert len(sent) == before
 
 
-def test_watchdog_stop_restores_teleop_and_requires_new_local_arm(monkeypatch):
+def test_watchdog_stop_restores_original_input_and_requires_new_local_arm(monkeypatch):
     _, trial, now, calls, sent = setup_trial(monkeypatch)
     trial.arm()
     trial.guard.last_client -= 1.
@@ -136,14 +136,14 @@ def test_failed_restore_is_reported_and_retried_on_cleanup(monkeypatch, capsys):
     trial.arm()
     select = trial.mux_select
     def failed_restore(side, topic):
-        if side == 'left' and topic.startswith('/teleop/'):
+        if side == 'left' and topic.startswith('/previous/'):
             raise ValueError('service unavailable')
         return select(side, topic)
     trial.mux_select = failed_restore
     trial.stop('operator exit')
-    assert not trial.guard.active and trial.mux_owned == {'left'}
+    assert not trial.guard.active and trial.mux_owned == {'left': '/previous/left/command'}
     assert 'mux_restore_failed' in trial.event_log.getvalue()
-    assert 'Teleop menu 7' in capsys.readouterr().out
+    assert 'Could not restore the original mux input for left' in capsys.readouterr().out
     trial.mux_select = select
     trial.stop('bridge cleanup')
     assert not trial.mux_owned
@@ -167,7 +167,7 @@ def test_mux_service_waits_for_target_confirmation_and_unregisters(monkeypatch, 
     def subscribe(topic, msg_type, callback, **kwargs):
         assert topic == mod.MUX_TOPICS['left'] + '/selected'
         callbacks.append(callback)
-        callback(SimpleNamespace(data='/teleop/arm_left/joint_states_single'))
+        callback(SimpleNamespace(data='/previous/left/command'))
         return SimpleNamespace(unregister=lambda: unregistered.append(True))
     def proxy(service, typ):
         assert service == mod.MUX_TOPICS['left'] + '_select' and typ is service_type
