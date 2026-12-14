@@ -1,0 +1,255 @@
+"""Passive right NERO MIT static-load check. No actuator or feedback output."""
+import argparse
+import csv
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import sys
+import time
+import xml.etree.ElementTree as ET
+
+import numpy as np
+import pinocchio as pin
+
+from can_by_serial import resolve_can
+from .pipeline import KEYS
+from .stream import Decoder, HISTORY, PERIOD, listen
+
+URDF = Path(__file__).resolve().parents[2]/"dual_arm_teleop/agx_arm_urdf/nero/urdf"
+OUTPUT = Path("runs/nero_next/mit/weight_tests")
+G = 9.80665
+# Same nominal settings as NeroGravityNode, for the original estimator only.
+A_SCALE = np.array([1., .96, .97, .95, 1., 1., 1.])
+SPAN_DEG = .25
+PAIR_DEG = .5
+MIN_REF_NM = .05
+
+
+class Geometry:
+    def __init__(self, point_mm):
+        self.point = np.asarray(point_mm, dtype=float) / 1000
+        if self.point.shape != (3,) or not np.isfinite(self.point).all():
+            raise ValueError("请给出 gripper_base 下 X Y Z 三个有限坐标，单位 mm")
+        # The two teleop XACRO files contain only static includes, links and joints.
+        root = ET.parse(URDF/"nero_description.urdf").getroot()
+        for name in ("nero_with_gripper_flange_description", "nero_with_gripper_description"):
+            root.extend(x for x in ET.parse(URDF/f"{name}.xacro").getroot()
+                        if x.tag in ("joint", "link"))
+        self.model = pin.buildModelFromXML(ET.tostring(root, encoding="unicode"))
+        self.data = self.model.createData()
+        self.frame = self.model.getFrameId("gripper_base")
+        if (self.frame >= self.model.nframes or
+                list(self.model.names)[1:8] != [f"joint{i}" for i in range(1, 8)]):
+            raise ValueError("夹爪基座或七轴顺序与模型不符")
+
+    def configuration(self, q):
+        full = pin.neutral(self.model)
+        full[:7] = q
+        return full
+
+    def reference(self, q, grams):
+        # NEXT = measured motor torque - free-motion prediction. At rest the
+        # motors counteract the downward load, so compare to +mg dz/dq.
+        full = self.configuration(q)
+        J = pin.computeFrameJacobian(self.model, self.data, full, self.frame,
+                                     pin.ReferenceFrame.LOCAL_WORLD_ALIGNED)
+        offset = pin.updateFramePlacement(self.model, self.data, self.frame).rotation @ self.point
+        linear = J[:3, :7].T + np.cross(J[3:, :7].T, offset)
+        return (grams / 1000 * G) * linear[:, 2]
+
+    def gravity(self, q):
+        full = self.configuration(q)
+        full = np.clip(full, self.model.lowerPositionLimit, self.model.upperPositionLimit)
+        return pin.computeGeneralizedGravity(self.model, self.data, full)[:7] * A_SCALE
+
+
+class Retry(ValueError):
+    """Reject the whole interval. Never combine separated pieces."""
+
+
+def capture(interface, count):
+    decoder = Decoder("mit")
+    start = time.monotonic()
+    stamps, samples = [], []
+    print(f"等待连续 MIT 数据，含预热共 {count/100:.2f} 秒，Ctrl+C 可退出")
+    for row in listen(interface, decoder):
+        if row is None:
+            if stamps or time.monotonic()-start > 5:
+                raise Retry(decoder.reason or "采样中断")
+            continue
+        stamp, values = row
+        if stamps and stamp - stamps[-1] != PERIOD:
+            raise Retry("时间戳不连续")
+        stamps.append(stamp)
+        samples.append(values)
+        if len(samples) == count:
+            return np.array(stamps), np.stack(samples)
+    raise Retry("数据流结束")
+
+
+def stable_pose(stamps, raw, baseline=None):
+    if (raw.shape != (len(stamps), len(KEYS), 7) or len(stamps) < HISTORY
+            or not np.all(np.diff(stamps) == PERIOD) or not np.isfinite(raw).all()):
+        raise Retry("数据不完整或采样间断")
+    q = raw[:, 0].astype(float)
+    mean = q[HISTORY-1:].mean(axis=0)
+    for value, threshold, message in [
+        (np.rad2deg(np.ptp(q, axis=0)), SPAN_DEG, "静止窗口摆幅"),
+        (np.rad2deg(abs(mean-baseline)) if baseline is not None else np.zeros(7),
+         PAIR_DEG, "与空载平均姿态的偏差"),
+    ]:
+        i = int(np.argmax(value))
+        if value[i] > threshold:
+            raise Retry(f"J{i+1} {message} {value[i]:.3f}° 超过 {threshold}°")
+    return mean
+
+
+def estimate(monitor, stamps, raw):
+    # Run on the completed block so inference latency cannot interrupt capture.
+    monitor.buffer.rows.clear()
+    monitor.last = None
+    outputs = [monitor.update(t, values) for t, values in zip(stamps, raw)]
+    residual = np.stack(outputs[HISTORY-1:]).astype(float)
+    if residual.shape != (len(raw)-HISTORY+1, 7) or not np.isfinite(residual).all():
+        raise ValueError("NEXT 未产生完整估计")
+    return residual
+
+
+def compare(ref, empty, loaded, a_delta):
+    delta = loaded - empty.mean(axis=0)
+    error = delta - ref
+    for i, target in enumerate(ref):
+        diff = error[:, i]
+        yield dict(joint=f"J{i+1}", ref_nm=target, empty_nm=empty[:, i].mean(),
+                   loaded_nm=loaded[:, i].mean(), next_delta_nm=delta[:, i].mean(),
+                   bias_nm=diff.mean(), abs_error_nm=abs(diff.mean()),
+                   relative_pct=(100*abs(diff.mean()/target) if abs(target) >= MIN_REF_NM else None),
+                   raw_mae_nm=np.abs(loaded[:, i]-target).mean(),
+                   mae_nm=np.abs(diff).mean(), rmse_nm=np.sqrt(np.mean(diff**2)),
+                   empty_std_nm=empty[:, i].std(), loaded_std_nm=loaded[:, i].std(),
+                   a_delta_nm=a_delta[i], a_abs_error_nm=abs(a_delta[i]-target))
+
+
+def report(path, trial, grams, result):
+    print(f"\n新增 {grams:g} g    各轴增量与误差 (N·m)    — 参考过小，不计百分比")
+    print("轴      理论    NEXT   绝对差   相对差  增量MAE 原始MAE   波动σ   A近似  A绝对差")
+    with path.open("a", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=["trial", "grams", *result[0]])
+        if f.tell() == 0:
+            writer.writeheader()
+        for row in result:
+            pct = row["relative_pct"]
+            label = "—" if pct is None else f"{pct:.1f}%"
+            print(f"{row['joint']}  {row['ref_nm']:+7.3f} {row['next_delta_nm']:+7.3f} "
+                  f"{row['abs_error_nm']:7.3f} {label:>8} {row['mae_nm']:7.3f} "
+                  f"{row['raw_mae_nm']:7.3f} {row['loaded_std_nm']:7.3f} {row['a_delta_nm']:+7.3f} {row['a_abs_error_nm']:7.3f}")
+            writer.writerow(dict(trial=trial, grams=grams, **row))
+
+
+def synthetic(geom, grams, count):
+    # Inject a known 5% gain error into otherwise identical input histories.
+    from .stream import GAIN
+    q = np.array([.25, -.5, .1, 1., -.4, .3, .2])
+    vals = np.zeros((count, len(KEYS), 7), np.float32)
+    vals[:, 0] = vals[:, 2] = q
+    vals[:, 3] = geom.gravity(q) + .95*geom.reference(q, grams)
+    vals[:, 4] = vals[:, 3] / GAIN
+    return np.arange(1, count+1, dtype=np.int64)*PERIOD, vals
+
+
+def parameters(args):
+    if args.grams is None:
+        args.grams = [100., 200.] if args.demo else [
+            float(x) for x in input("各轮相对空载的新增总质量 (g)，空格分隔 › ").split()]
+    if not args.grams or not all(np.isfinite(g) and g > 0 for g in args.grams):
+        raise ValueError("新增质量必须为有限正数，单位 g")
+    if args.point_mm is None:
+        args.point_mm = [0., 0., 129.] if args.demo else [
+            float(x) for x in input("重心或垂直悬挂点相对 gripper_base 的 X Y Z (mm)，空格分隔 › ").split()]
+    return Geometry(args.point_mm)
+
+
+def run(args):
+    from .feedback import RUN, load_feedback_model
+
+    if args.demo:
+        print("离线演示 · 合成数据 · 注入 5% 比例误差 · 不连接 CAN")
+    else:
+        print("右从臂 MIT 只读测量。不会控制、保持或停止机械臂，也不会关闭其他进程的力反馈。")
+        print("仅供异常已排除、现场确认安全且力反馈已关闭的独立静态测试。")
+        print("假定底座 +Z 竖直向上、夹爪开度不变，除新增重量外无其他接触或支撑。")
+        if not sys.stdin.isatty():
+            raise ValueError("请在交互终端使用，离线演示用 --demo")
+    geom = parameters(args)
+    binding = os.environ["NERO_RIGHT_FOLLOWER_CAN"]
+    monitor = load_feedback_model(binding)
+    interface = None
+    if not args.demo:
+        interface = resolve_can(binding[7:]) if binding.startswith("serial:") else binding
+    count = args.seconds*100 + HISTORY-1
+    print(f"作用点 {args.point_mm} mm  每段有效 {args.seconds} 秒  新增质量 {args.grams} g")
+    folder = OUTPUT/(("demo_" if args.demo else "")+datetime.now().strftime("%Y%m%d_%H%M%S_%f"))
+    folder.mkdir(parents=True)
+    info = dict(vars(args), model=str(RUN), frame="gripper_base", binding=binding,
+                g_m_s2=G, period_ns=PERIOD, history=HISTORY, min_ref_nm=MIN_REF_NM,
+                max_span_deg=SPAN_DEG, max_pair_deg=PAIR_DEG, a_scale=A_SCALE.tolist())
+    (folder/"session.json").write_text(json.dumps(info, indent=2, allow_nan=False))
+    print("保存目录", folder)
+    baseline = None
+    for trial, grams in enumerate([0., *args.grams]):
+        while True:
+            if not args.demo:
+                key = input(f"\n第 {trial} 段 · {'空载基准' if not trial else f'新增 {grams:g} g'}"
+                            " · 确认静止后 R 回车采样，Q 回车退出 › ").strip().lower()
+                if key == "q":
+                    return
+                if key != "r":
+                    continue
+            try:
+                stamps, raw = (synthetic(geom, grams, count) if args.demo
+                               else capture(interface, count))
+                q = stable_pose(stamps, raw, baseline)
+                break
+            except Retry as exc:
+                if args.demo:
+                    raise
+                print(f"该段作废，{exc}。如姿态改变，请退出后重新测空载。")
+        residual = estimate(monitor, stamps, raw)
+        motor = raw[HISTORY-1:, 3].astype(float).mean(axis=0)
+        a = motor - geom.gravity(q)
+        ref = geom.reference(q, grams)
+        np.savez_compressed(folder/f"trial_{trial:02d}.npz", grams=grams, stamp_ns=stamps,
+                            **dict(zip(KEYS, raw.transpose(1, 0, 2))), q_mean_rad=q,
+                            next_stamp_ns=stamps[HISTORY-1:], next_nm=residual, ref_nm=ref,
+                            a_mean_nm=a)
+        print("平均角度 (°)", np.round(np.rad2deg(q), 3))
+        if trial == 0:
+            baseline, empty, a_empty = q, residual, a
+            print("空载 NEXT 均值 (N·m)", np.round(empty.mean(axis=0), 3))
+        else:
+            rows = list(compare(ref, empty, residual, a-a_empty))
+            report(folder/"summary.csv", trial, grams, rows)
+    print("结果见", folder/"summary.csv")
+    print("静态增量扣除了空载偏差。原始 MAE 保留偏差。此测试不验证动态接触或夹持力。")
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="./scripts/nero_next weights",
+                                     description="右从臂 NEXT 静态砝码验证，每次运行验证一个姿态。")
+    parser.add_argument("--demo", action="store_true", help="离线合成演示，不连接 CAN")
+    parser.add_argument("--grams", type=float, nargs="+", help="各轮相对空载的新增总质量 (g)")
+    parser.add_argument("--point-mm", type=float, nargs=3, metavar=("X", "Y", "Z"),
+                        help="gripper_base 下的作用点坐标 (mm)")
+    parser.add_argument("--seconds", type=int, default=3, choices=range(1, 31),
+                        metavar="N", help="每段有效秒数，1 到 30，默认 3")
+    run(parser.parse_args())
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (EOFError, KeyboardInterrupt):
+        sys.exit("\n已退出测量，其他控制进程状态不变")
+    except (ValueError, OSError, RuntimeError, KeyError) as exc:
+        sys.exit(f"测量未完成，{exc}")
