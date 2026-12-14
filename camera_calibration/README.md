@@ -66,6 +66,10 @@ commands. The repository's NERO URDF defines `base_link` and `flange_link`.
    for at least six distinct orientations, varying the tilt about multiple axes.
    Lift off between approaches. Click **记录姿态** or press Space at each stop.
    Stay still until the page updates. Confirm the pivot fit with **确认 TCP**.
+   If the RMS exceeds 2 mm or the maximum exceeds 4 mm, check for slippage
+   and correct poor contacts. For a solvable fit, **接受当前误差，继续标定**
+   lets you accept the extra uncertainty for this run. The page and the
+   `tcp.accepted_warning` field in both JSON files retain the warning.
 2. Secure the A4 sheet on an unyielding planar support. Tilt is fine. Touch the
    exposed printed surface, with no cover between the pen and the print. Clear
    the view and take a photo. The orange circle on the still image identifies
@@ -75,8 +79,12 @@ commands. The repository's NERO URDF defines `base_link` and `flange_link`.
    other set of corners. Clear the view again for a final displacement check.
    A full board gives 12 interleaved corners per set. Partial views use only
    observed IDs, with at least six non-collinear corners per set. A displaced
-   board invalidates the run. After a pen slip, remount or server restart,
-   start a new run.
+   board invalidates the run. Start over if the pen slips or you regrip it.
+
+After a server restart, **恢复上次 … 个姿态** copies the latest unconfirmed
+pivot samples into a new session. Use it only if the pen is still mounted
+exactly as before. The page checks the source intrinsics, robot model and
+gripper opening. Once you confirm the TCP, restarting requires a new run.
 
 The tool solves the fixed-point constraint for the tip offset in the flange
 frame. For each set separately it estimates the printed plane in camera space,

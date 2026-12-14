@@ -23,6 +23,7 @@ from .web import STATIC, local_app
 class PenRequest(BaseModel):
     revision: str
     run: str | None = None
+    resume: str | None = None
 
 
 class RGBController:
@@ -105,14 +106,24 @@ def create_rgb_app(serial, output, port, source=open_color, *, pen=None):
 
     @app.post("/api/pen/{action}")
     def pen_command(
-        action: Literal["state", "start", "record", "confirm", "photo", "undo", "reset"],
+        action: Literal[
+            "state",
+            "start",
+            "resume",
+            "record",
+            "confirm",
+            "accept_tcp_error",
+            "photo",
+            "undo",
+            "reset",
+        ],
         request: PenRequest,
     ):
         with controller.lock:
-            if controller.read and action in ("photo", "start"):
+            if controller.read and action in ("photo", "start", "resume"):
                 raise HTTPException(409, "请先在 RGB 内参页点击「结束并释放相机」。")
             try:
-                return pen.command(action, request.revision, request.run)
+                return pen.command(action, request.revision, request.run, resume=request.resume)
             except (OSError, RuntimeError, ValueError, ImportError, cv2.error) as error:
                 raise HTTPException(409, str(error)) from error
 

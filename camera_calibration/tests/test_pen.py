@@ -126,7 +126,7 @@ class Robot:
         return reading
 
 
-def demo(root, shift_after=99):
+def demo(root, shift_after=99, *, warn=False):
     fitted_run(root)
     image = render(DEFAULT_BOARD.create().generateImage((1400, 1000)), TRAIN[0], 0)
     events = []
@@ -143,7 +143,9 @@ def demo(root, shift_after=99):
     def readings():
         yield pose(0, FIXED)
         for i, a in enumerate(PIVOTS):
-            yield pose(i + 1, FIXED, a)
+            # Symmetric errors increase residuals without shifting the true tip.
+            dz = (0, 3, 3, -3, -3, 0)[i] if warn else 0
+            yield pose(i + 1, FIXED + [0, 0, dz], a)
         train, check = split(range(24))
         # Matches the known pose used to render the original ChArUco sheet.
         xyz = (CORNERS - [133, 95, 0]) @ Rotation.from_rotvec([0, 0.18, 0]).as_matrix().T
@@ -175,10 +177,52 @@ def test_undo_keeps_evidence_and_bad_samples_do_not_advance(tmp_path):
         assert pen.revision == token and len(pen.data["pivot"]) == 1
 
 
-@pytest.mark.parametrize("moved", [False, True])
-def test_guided_pen_api(tmp_path, moved):
+def test_no_override_for_missing_or_degenerate_pivots(tmp_path):
+    pen, _, _ = demo(tmp_path / "top_rgb")
+    pen.command("start", pen.revision, "rgb-example")
+    for n in (5, 6):
+        pen.data["pivot"] = [pose(i, FIXED, (0, 0, i * 0.2)) for i in range(n)]
+        assert not pen.state()["can_accept_tcp_error"]
+        with pytest.raises(ValueError, match="采够|姿态分布"):
+            pen.command("accept_tcp_error", pen.revision)
+        assert pen.data["phase"] == "pivot"
+
+
+def test_resume_preserves_original_and_checks_source_and_grip(tmp_path):
     root = tmp_path / "top_rgb"
-    pen, source, events = demo(root, shift_after=4 if moved else 99)
+    original, source, events = demo(root, warn=True)
+    original.command("start", original.revision, "rgb-example")
+    for _ in range(6):
+        original.command("record", original.revision)
+    file = original.path / "session.json"
+    raw = file.read_bytes()
+    probe = pose(9, FIXED)
+    pen = PenController("123", root, source, lambda: probe, Robot)
+    info = pen.state()["resume"]
+    assert info["count"] == 6
+    with pytest.raises(ValueError, match="原始记录"):
+        pen.command("resume", pen.revision, info["run"], resume="stale")
+    probe["gripper_mm"] += 2
+    with pytest.raises(ValueError, match="夹爪"):
+        pen.command("resume", pen.revision, info["run"], resume=info["sha256"])
+    probe["gripper_mm"] -= 2
+    app = create_rgb_app("123", root, 8765, source, pen=pen)
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
+        req = {"revision": pen.revision, "run": info["run"], "resume": info["sha256"]}
+        response = client.post("/api/pen/resume", json=req)
+        assert response.is_success and response.json()["can_accept_tcp_error"]
+        assert client.post("/api/pen/accept_tcp_error", json=req).status_code == 409
+    assert not events and pen.path != original.path and pen.data["resumed_from"] == info
+    assert pen.data["pivot"] == original.data["pivot"]
+    pen.command("accept_tcp_error", pen.revision)
+    assert file.read_bytes() == raw
+    assert PenController("123", root, source, lambda: probe, Robot).state()["resume"] is None
+
+
+@pytest.mark.parametrize(("moved", "warn"), [(False, False), (True, False), (False, True)])
+def test_guided_pen_api(tmp_path, moved, warn):
+    root = tmp_path / "top_rgb"
+    pen, source, events = demo(root, shift_after=4 if moved else 99, warn=warn)
     app = create_rgb_app("123", root, 8765, source, pen=pen)
     with TestClient(app, base_url="http://127.0.0.1:8765") as client:
 
@@ -195,8 +239,16 @@ def test_guided_pen_api(tmp_path, moved):
         assert call("start")["phase"] == "pivot"
         assert client.post("/api/pen/record", json={"revision": s["revision"]}).status_code == 409
         for _ in range(6):
-            call("record")
-        assert call("confirm")["phase"] == "board"
+            s = call("record")
+        assert s["can_accept_tcp_error"] is warn
+        wrong = "confirm" if warn else "accept_tcp_error"
+        assert client.post("/api/pen/" + wrong, json={"revision": s["revision"]}).status_code == 409
+        assert call("accept_tcp_error" if warn else "confirm")["phase"] == "board"
+        if warn:
+            saved = json.loads((pen.path / "session.json").read_text())
+            warning = saved["tcp"]["accepted_warning"]
+            assert warning["pose_count"] == 6 and warning["message"] == s["issue"]
+            assert warning["limits"] == {"rms_mm": 2, "max_mm": 4}
         s = call("photo")
         assert len(s["train_ids"]) == 12
         assert client.get("/api/pen/image/" + s["photo"]["file"]).is_success
@@ -219,6 +271,7 @@ def test_guided_pen_api(tmp_path, moved):
             return
         assert s["phase"] == "done" and s["validation"]["max_mm"] > 8
         data = json.loads(file.read_text())
+        assert data["tcp"].get("accepted_warning") == (warning if warn else None)
         assert len(data["validation"]["ids"]) == 12 and not data["applied"]
         np.testing.assert_array_equal(data["T_base_camera_mm"], frozen)
         np.testing.assert_allclose(np.array(data["T_base_camera"])[:3, 3], frozen[:3, 3] / 1000)

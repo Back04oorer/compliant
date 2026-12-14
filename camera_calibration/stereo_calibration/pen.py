@@ -31,6 +31,8 @@ from .pen_robot import Flange, read_window
 from .realsense import FPS, SIZE
 from .session import atomic_bytes, atomic_json, now
 
+TCP_LIMITS_MM = {"rms_mm": 2.0, "max_mm": 4.0}
+
 
 def candidates(root, serial):
     """Only offer completed checks for this stream, board, serial and lens family."""
@@ -111,8 +113,13 @@ def summarize_tcp(rows):
         result = pivot(rows)
     except ValueError as error:
         return None, str(error)
-    if result["rms_mm"] > 2 or result["max_mm"] > 4:
-        return result, "同一点的偏差过大。检查笔杆是否滑动，撤销偏离的姿态或重新开始。"
+    if not np.isfinite([result["rms_mm"], result["max_mm"]]).all():
+        return None, "笔尖求解结果无效，请重新采集。"
+    if any(result[k] > limit for k, limit in TCP_LIMITS_MM.items()):
+        return result, (
+            f"笔尖误差超标。RMS {result['rms_mm']:.2f} mm，最大 {result['max_mm']:.2f} mm。"
+            f"标准为 RMS ≤ {TCP_LIMITS_MM['rms_mm']:g} mm，最大 ≤ {TCP_LIMITS_MM['max_mm']:g} mm。"
+        )
     return result, ""
 
 
@@ -192,16 +199,69 @@ class PenController:
         self.data = {"phase": "idle"}
         self.revision = uuid4().hex
         self.model = self.robot = self.path = None
+        self.offer_resume = True
+
+    def pending(self, choices):
+        """Only the most recent unfinished pivot, bound to its exact saved contents."""
+        if not self.offer_resume:
+            return None
+        root = self.rgb_dir.parent / "top_pen"
+        try:
+            file = max(
+                root.glob("pen-*/session.json"), key=lambda p: p.stat().st_mtime_ns, default=None
+            )
+            if file is None or file.is_symlink() or file.parent.is_symlink():
+                return None
+            raw = file.read_bytes()
+            d = json.loads(raw)
+            if (
+                d["phase"] != "pivot"
+                or not d["pivot"]
+                or d["train"]
+                or d["check"]
+                or not isinstance(d["corrections"], list)
+                or d["photos"]
+                or "tcp" in d
+                or (file.parent / "result.json").exists()
+                or d["topic"] != TOPIC
+                or choices[d["intrinsics"]["run"]][1] != d["intrinsics"]
+                or d["urdf_sha256"] != self.robot_factory().sha256
+            ):
+                return None
+            # Replay acquisition checks without reading hardware or trusting a saved fit.
+            replay = {"phase": "pivot", "pivot": [], "train": [], "check": []}
+            for row in d["pivot"]:
+                matrix = np.asarray(row["T_base_flange_mm"])
+                measures = [row["first_stamp"], row["last_stamp"], row["gripper_mm"]]
+                if (
+                    matrix.shape != (4, 4)
+                    or not np.isfinite(matrix).all()
+                    or not np.isfinite(measures).all()
+                    or row["first_stamp"] >= row["last_stamp"]
+                ):
+                    return None
+                add_touch(replay, row)
+            return d, {
+                "name": file.parent.name,
+                "sha256": hashlib.sha256(raw).hexdigest(),
+                "count": len(d["pivot"]),
+                "run": d["intrinsics"]["run"],
+            }
+        except (OSError, KeyError, IndexError, TypeError, ValueError, OverflowError):
+            return None
 
     def state(self):
         d = self.data
         phase = d["phase"]
         if phase == "idle":
+            choices = candidates(self.rgb_dir, self.serial)
+            pending = self.pending(choices)
             return {
                 "phase": phase,
                 "revision": self.revision,
                 "serial": self.serial,
-                "choices": [v[1] for v in candidates(self.rgb_dir, self.serial).values()],
+                "choices": [v[1] for v in choices.values()],
+                "resume": pending[1] if pending else None,
             }
         tcp, issue = summarize_tcp(d["pivot"]) if phase == "pivot" else (d.get("tcp"), "")
         role = "check" if "check_points" in d else "train"
@@ -218,6 +278,7 @@ class PenController:
             "min_pivot": MIN_PIVOTS,
             "tcp": tcp,
             "issue": issue,
+            "can_accept_tcp_error": phase == "pivot" and bool(tcp and issue),
             "train": len(d["train"]),
             "check": len(d["check"]),
             "train_ids": d.get("train_points", {}).get("ids", []),
@@ -230,14 +291,22 @@ class PenController:
             "drift": d.get("drift"),
         }
 
-    def start(self, name):
-        choice = candidates(self.rgb_dir, self.serial).get(name)
+    def start(self, name, *, resume=None):
+        choices = candidates(self.rgb_dir, self.serial)
+        choice = choices.get(name)
         if not choice:
             raise ValueError("请选择同一台相机已完成 10 张验证的 640 × 480 彩色内参。")
         model, provenance = choice
         robot = self.robot_factory()
+        previous = None
+        if resume is not None:
+            previous = self.pending(choices)
+            if not previous or previous[1]["sha256"] != resume or previous[1]["run"] != name:
+                raise ValueError("原始记录或内参已变化，请刷新后重新选择。")
         # Check the actual subscription, not just ROS installation, before recording.
-        robot.measure(self.reader())
+        probe = robot.measure(self.reader())
+        if previous and abs(probe["gripper_mm"] - previous[0]["pivot"][0]["gripper_mm"]) > 1.5:
+            raise ValueError("夹爪开度已变化，请重新标定笔尖。")
         path = (
             self.rgb_dir.parent
             / "top_pen"
@@ -256,7 +325,11 @@ class PenController:
             "corrections": [],
             "photos": [],
         }
+        if previous:
+            saved, source = previous
+            data.update(pivot=saved["pivot"], corrections=saved["corrections"], resumed_from=source)
         atomic_json(path / "session.json", data)
+        self.offer_resume = False
         self.model, self.robot, self.path, self.data = model, robot, path, data
 
     def take_photo(self, d):
@@ -317,26 +390,38 @@ class PenController:
                 raise ValueError("当前阶段尚无记录。")
             d["corrections"].append({"role": role, "sample": d[role].pop(), "time": now()})
             d["phase"] = role
-        elif action == "confirm" and phase == "pivot":
+        elif action in ("confirm", "accept_tcp_error") and phase == "pivot":
             tcp, issue = summarize_tcp(d["pivot"])
-            if not tcp or issue:
+            if not tcp or (issue and action == "confirm"):
                 raise ValueError(issue or "请先采够 6 个姿态。")
+            if action == "accept_tcp_error":
+                if not issue:
+                    raise ValueError("当前误差符合标准，请使用「确认 TCP」。")
+                tcp["accepted_warning"] = {
+                    "time": now(),
+                    "message": issue,
+                    "limits": TCP_LIMITS_MM.copy(),
+                    "pose_count": len(d["pivot"]),
+                }
             d.update(tcp=tcp, phase="board")
         elif action == "confirm" and phase == "review":
             freeze(d)
         else:
             raise ValueError("当前阶段不可执行此操作。")
 
-    def command(self, action, revision, run=None):
+    def command(self, action, revision, run=None, *, resume=None):
         if action == "state":
             return self.state()
         if revision != self.revision:
             raise ValueError("另一个页面已操作或服务已重启，请刷新查看进度。")
         if action == "reset":
+            self.offer_resume = False
             self.data = {"phase": "idle"}
             self.path = self.robot = self.model = None
         elif action == "start" and self.data["phase"] == "idle":
             self.start(run)
+        elif action == "resume" and resume and self.data["phase"] == "idle":
+            self.start(run, resume=resume)
         else:
             d = copy.deepcopy(self.data)
             self.advance(d, action)
