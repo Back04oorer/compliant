@@ -15,6 +15,7 @@ import numpy as np
 
 from can_by_serial import resolve_can
 from .guide import Guide, accepted, cue, status_line
+from .ranges import JointRanges, report as report_ranges
 from .stream import Decoder, HISTORY, listen
 from .pipeline import Monitor, Recording, profile, train_model
 
@@ -78,6 +79,7 @@ def observe(args, root, metadata):
     interface = resolve_can(binding[7:]) if binding.startswith("serial:") else binding
     decoder = Decoder(args.mode)
     recorder = monitor = None
+    spans = JointRanges()
     active = False
     end = cue(0)["end"]
     extra = 0
@@ -120,6 +122,7 @@ def observe(args, root, metadata):
                             end = cue(accepted(recorder) - extra)["end"]
                         else:
                             recorder.pause()
+                            spans.pause()
                         print("正在录制" if active else "录制暂停")
                 residual = None
                 if row is not None:
@@ -129,6 +132,7 @@ def observe(args, root, metadata):
                     peak = np.maximum(peak, np.abs(values[4]))
                     if active:
                         recorder.add(stamp, values)
+                        spans.add(stamp, values[0])
                     if monitor is not None:
                         residual = monitor.update(stamp, values)
                 if args.action == "record":
@@ -136,6 +140,7 @@ def observe(args, root, metadata):
                     position = recorded - extra
                     if active and position >= end:
                         recorder.pause()
+                        spans.pause()
                         active = False
                         # After a signal gap the first 50 valid frames count together.
                         # Keep them in this episode without shortening the next move.
@@ -153,7 +158,7 @@ def observe(args, root, metadata):
                         state = "pause"
                     else:
                         state = "ready" if row is not None else "waiting"
-                    guide.show(now, position, args.mode, state, speed if row is not None else 0., recorded)
+                    guide.show(now, position, args.mode, state, speed if row is not None else 0., recorded, spans)
                 if now-report < (.2 if monitor else 1.):
                     continue
                 speed = count/(now-report)
@@ -176,6 +181,9 @@ def observe(args, root, metadata):
                           f"  最大跟踪误差 {max(abs(values[2]-values[0])):.4f} rad")
                 if args.action == "record":
                     print(status_line(position, state == "complete"), "· 保持空载、无接触")
+                    if recorder is not None:
+                        print("本段实测跨度", "  ".join(
+                            f"J{j} {v:.1f}°" for j, v in enumerate(spans.snapshot()[0], 1)))
                 report, count = now, 0
                 peak.fill(0)
         except KeyboardInterrupt:
@@ -193,6 +201,9 @@ def execute(args):
     root = args.root/args.mode
     if args.action == "preview":
         preview(args)
+    elif args.action == "coverage":
+        files = args.data or sorted((root/"data").glob("*.h5"))
+        report_ranges(files, meta)
     elif args.action == "train":
         files = args.data or sorted((root/"data").glob("*.h5"))
         train_model(files, root/"models", meta, args.epochs, args.device)
@@ -201,12 +212,13 @@ def execute(args):
 
 
 def menu(args):
-    options = {"1": "check", "2": "record", "3": "train", "4": "monitor", "5": "preview"}
+    options = {"1": "check", "2": "record", "3": "train", "4": "monitor", "5": "preview", "6": "coverage"}
     while True:
         print(f"\nNEXT · 右从臂 · {args.mode.upper()} · 不使能、不控制机械臂")
         print("  1. 只读检查七轴信号\n  2. 跟随示范录制（每个动作后自动暂停，R 继续，Q 保存退出）")
         print("  3. 训练并验证本模式模型\n  4. 只读显示七轴外力矩")
-        print("  5. 离线预览动作示范（不连接 CAN）")
+        print("  5. 离线预览十个动作（不连接 CAN）")
+        print("  6. 查看已保存数据的七轴角度范围和单段最大跨度")
         print("  m. 切换监听模式 MIT / JS（只影响 NEXT）\n  b. 返回")
         try:
             key = input("NEXT > ").strip().lower()
@@ -225,7 +237,7 @@ def menu(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["menu","check","record","train","monitor","preview"], nargs="?", default="menu")
+    parser.add_argument("action", choices=["menu","check","record","train","monitor","preview","coverage"], nargs="?", default="menu")
     parser.add_argument("--mode", choices=["mit","js"], default="mit")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2]/"runs/nero_next")
     parser.add_argument("--data", type=Path, nargs="+", help="指定训练 H5 文件，默认使用本模式全部记录")

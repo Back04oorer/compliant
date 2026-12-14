@@ -9,11 +9,11 @@ import cv2
 from PyQt5.QtCore import QRectF, Qt, QTimer, QPointF
 from PyQt5.QtGui import QColor, QFont, QImage, QPainter
 from PyQt5.QtWidgets import QApplication, QWidget
-from guide import cue
+from guide import MOVES, cue
 
-WIDTH, HEIGHT = 1120, 620
+WIDTH, HEIGHT = 1120, 724
 WHITE, TEAL, MUTED = "#f4f9ff", "#64eed0", "#b1c6da"
-MOVIE = Path(__file__).resolve().parents[2]/"docs/NERO-NEXT-demo.mp4"
+MOVIE = Path(__file__).resolve().parents[2]/"docs/NERO-NEXT-wide.mp4"
 STATES = {"preview": ("离线预览", TEAL), "preview_pause": ("预览暂停", "#ffcd83"),
           "complete": ("动作完成", TEAL),
           "ready": ("等待开始", TEAL), "record": ("正在录制", "#ff887c"),
@@ -38,12 +38,11 @@ class Clip:
         while self.next_index < index and self.cap.grab():
             self.next_index += 1
         ok, frame = self.cap.read()
-        if not ok or frame.shape[:2] != (720, 1280):
+        if not ok or frame.shape[:2] != (520, 848):
             self.cap.release()
             return None
         self.next_index = index+1
-        # Only the 3D viewport, excluding the prerecorded timer and menu.
-        crop = cv2.cvtColor(frame[76:596, 428:1276], cv2.COLOR_BGR2RGB)
+        crop = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         self.image = QImage(crop.data, 848, 520, crop.strides[0], QImage.Format_RGB888).copy()
         return self.image
 
@@ -54,11 +53,12 @@ class Window(QWidget):
         self.sock, self.clip = sock, clip
         self.samples, self.mode, self.state, self.hz = 0, "mit", "waiting", 0
         self.recorded = None
+        self.spans = None
         self.last = time.monotonic()
         self.image = None
         self.setWindowTitle("NEXT  ·  NERO 右从臂动作示范")
         self.setWindowFlag(Qt.WindowStaysOnTopHint)
-        self.setMinimumSize(640, 355)
+        self.setMinimumSize(640, 414)
         size = QApplication.primaryScreen().availableGeometry()
         scale = min(1, size.width()*.93/WIDTH, size.height()*.89/HEIGHT)
         self.resize(int(WIDTH*scale), int(HEIGHT*scale))
@@ -81,6 +81,7 @@ class Window(QWidget):
             packet = json.loads(data)
             self.samples, self.mode, self.state, self.hz = packet[:4]
             self.recorded = packet[4] if len(packet) > 4 else None
+            self.spans = packet[5] if len(packet) > 5 else None
             self.last = time.monotonic()
         if time.monotonic()-self.last > 1.:
             self.state, self.hz = "missing", 0.
@@ -158,7 +159,7 @@ class Window(QWidget):
             p.drawImage(QRectF(387, 93, 704, 432), self.image)
         else:
             text(739, 310, "示范视频不可用，请参考左侧提示", 22, MUTED, False, "center")
-        text(32, 122, f"第 {step['lap']:02d} 轮     /     动作 {step['index']+1}  ·  4", 21, TEAL, True)
+        text(32, 122, f"第 {step['lap']:02d} 轮     /     动作 {step['index']+1:02d}  ·  {len(MOVES)}", 21, TEAL, True)
         text(30, 202, step["name"], 54, WHITE, True)
         text(33, 249, "本段已录完，休息时不采集数据" if complete else step["hint"], 19, MUTED)
         if complete:
@@ -184,7 +185,29 @@ class Window(QWidget):
         else:
             hint = step["tip"] + "，保持空载"
         text(32, 489, hint, 20, "#ffcf86", True)
-        text(32, 521, "跟随大致动作即可，无需逐帧对齐", 18, MUTED)
+        text(32, 521, "按现场空间缩小幅度，勿追求极限", 18, MUTED)
+        box(0, 546, WIDTH, 1, "#34485c")
+        if preview:
+            text(32, 590, "示范重点", 20, WHITE, True)
+            text(32, 623, "金色标出重点关节", 16, MUTED)
+        else:
+            text(32, 584, "本段角度跨度", 19, WHITE, True)
+            text(32, 620, "本次单段最大", 17, MUTED)
+        for i in range(7):
+            x = 200 + i*128
+            focus = i+1 in step["focus"]
+            color = "#ffcf86" if focus else WHITE
+            box(x, 560, 119, 80, "#3b3230" if focus else "#192b3d", 8)
+            if preview:
+                text(x+59, 595, f"J{i+1}", 24, color, True, "center")
+                text(x+59, 623, "重点" if focus else "—", 16, color if focus else MUTED, False, "center")
+            else:
+                text(x+10, 588, f"J{i+1}", 17, color, True)
+                for row in range(2):
+                    val = f"{self.spans[row][i]:.1f}°" if self.spans and self.recorded else "—"
+                    text(x+107, 588+row*32, val, 19 if not row else 17,
+                         color if not row else MUTED, not row, "right")
+        p.translate(0,104)
         box(0, 550, WIDTH, 70, "#152536", 0)
         action = {"preview":"暂停", "preview_pause":"继续", "record":"暂停录制",
                   "complete":"下一动作",

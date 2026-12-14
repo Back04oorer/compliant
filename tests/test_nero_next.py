@@ -12,7 +12,8 @@ import h5py
 import numpy as np
 
 from next_nero import cli
-from next_nero.guide import accepted, cue
+from next_nero.guide import MOVES, LOOP, accepted, cue
+from next_nero.ranges import JointRanges, summary
 from next_nero.pipeline import Monitor, Recording, inspect_file, profile, train_model
 from next_nero.stream import Decoder, GAIN, MOTOR_IDS, PERIOD, RAD
 from student_feedback import JOINT_IDS, JS_TARGETS, MIT_TARGETS
@@ -46,15 +47,43 @@ def samples(decoder, start=0, stop=100, mode="mit", omit=()):
 
 class NextTest(unittest.TestCase):
     def test_guide_loop(self):
-        for n, idx, remaining, frame in [(0, 0, 7, 200), (699, 0, 1, 374),
-                                         (700, 1, 7, 375), (1400, 2, 8, 550),
-                                         (2200, 3, 8, 750), (2999, 3, 1, 949),
-                                         (3000, 0, 7, 200)]:
+        self.assertEqual(len(MOVES), 10)
+        self.assertEqual(LOOP, 9000)
+        self.assertEqual({j for m in MOVES for j in m[3]}, set(range(1,8)))
+        for n, idx, remaining, frame in [(0, 0, 10, 0), (999, 0, 1, 249),
+                                         (1000, 1, 10, 250), (5999, 5, 1, 1499),
+                                         (6000, 6, 7, 1500), (6700, 7, 7, 1675),
+                                         (7400, 8, 8, 1850), (8200, 9, 8, 2050),
+                                         (8999, 9, 1, 2249), (9000, 0, 10, 0)]:
             step = cue(n)
             self.assertEqual((step["index"], step["remaining"], step["frame"]),
                              (idx, remaining, frame))
-        self.assertEqual(cue(2999)["following"], cue(3000)["name"])
-        self.assertEqual(cue(3000)["lap"], 2)
+        self.assertEqual(cue(8999)["following"], cue(9000)["name"])
+        self.assertEqual(cue(9000)["lap"], 2)
+
+    def test_ranges_ignore_repositioning_and_short_fragments(self):
+        spans = JointRanges()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"ranges.h5"
+            meta = profile("mit", "fixture")
+            log = Recording(path, meta)
+            for start, angles in [(0, np.linspace(0, 8, 72)), (90, np.linspace(35, 39, 60)),
+                                  (170, np.linspace(-20, 20, 12))]:
+                for i, a in enumerate(angles, start):
+                    q = np.full(7, np.deg2rad(a))
+                    spans.add(i*PERIOD, q)
+                    log.add(i*PERIOD, np.stack([q, q, q, q*0, q*0]))
+                if start == 0:
+                    spans.pause()
+                    log.pause()
+                if start == 90:
+                    self.assertEqual(spans.snapshot(), [[4.]*7, [8.]*7])
+            spans.pause()
+            log.close()
+            self.assertEqual(spans.snapshot(), [[0.]*7, [8.]*7])
+            n, count, angles = summary([path], meta)
+            self.assertEqual((n, count), (132, 2))
+            np.testing.assert_allclose(angles, [[0.]*7, [39.]*7, [8.]*7], atol=1.e-5)
 
     def test_offline_preview(self):
         args = SimpleNamespace(action="preview", mode="mit", root=Path("."), text=False, seconds=None)
@@ -118,31 +147,33 @@ class NextTest(unittest.TestCase):
                     self.assertEqual(json.loads(listener.recv(256))[2], state)
 
     def test_wait_after_each_action_including_loop(self):
-        starts = [0, 900, 1800, 2800, 3800]
-        rows = samples(Decoder("mit"), stop=4705)
+        sizes = [1000]*6 + [700,700,800,800,1000]
+        starts = np.cumsum([0]+[n+200 for n in sizes[:-1]]).tolist()
+        quit_at = sum(sizes)+200*len(sizes)
+        rows = samples(Decoder("mit"), stop=quit_at+5)
         keys = {i:b"r" for i in starts}
-        keys[4700] = b"q"
+        keys[quit_at] = b"q"
         reports, episodes = self.guided_recording(rows, keys)
-        self.assertEqual(list(map(len, episodes)), [700, 700, 800, 800, 700])
-        for i, (start, stamps, end) in enumerate(zip(starts, episodes, [700,1400,2200,3000,3700])):
+        self.assertEqual(list(map(len, episodes)), sizes)
+        for i, (start, stamps, end) in enumerate(zip(starts, episodes, np.cumsum(sizes))):
             stop = start+len(stamps)
             self.assertEqual((stamps[0], stamps[-1]), (rows[start][0], rows[stop-1][0]))
             self.assertEqual(reports[start][2], "record")
             self.assertEqual(reports[start+3][0], end-len(stamps)+4)
             self.assertEqual(reports[stop-1:stop+200], [(end, "mit", "complete")]*201)
             done = cue(end, complete=True)
-            self.assertEqual((done["index"], done["remaining"], done["fraction"]), (i%4, 0, 1))
+            self.assertEqual((done["index"], done["remaining"], done["fraction"]), (i%len(MOVES), 0, 1))
             self.assertEqual(done["frame"], cue(end-1)["frame"])
             self.assertEqual(done["following"], cue(end)["name"])
 
     def test_resume_close_to_boundary(self):
-        rows = samples(Decoder("mit"), stop=1650)
-        rows[690:700] = [None]*10
-        reports, episodes = self.guided_recording(rows, {0:b"r", 800:b"r", 1600:b"q"})
-        self.assertEqual(list(map(len, episodes)), [690, 50, 700])
-        self.assertEqual(reports[748], (699, "mit", "record"))
-        self.assertEqual(reports[749:800], [(700, "mit", "complete")]*51)
-        self.assertEqual(reports[-1], (1400, "mit", "complete"))
+        rows = samples(Decoder("mit"), stop=2250)
+        rows[990:1000] = [None]*10
+        reports, episodes = self.guided_recording(rows, {0:b"r", 1100:b"r", 2200:b"q"})
+        self.assertEqual(list(map(len, episodes)), [990, 50, 1000])
+        self.assertEqual(reports[1048], (999, "mit", "record"))
+        self.assertEqual(reports[1049:1100], [(1000, "mit", "complete")]*51)
+        self.assertEqual(reports[-1], (2000, "mit", "complete"))
 
     def test_listen_standard_data_filters(self):
         from next_nero.stream import WATCH, listen

@@ -6,15 +6,21 @@ import socket
 import subprocess
 import sys
 
-# Offsets in the 30 s simulated motion, after the 8 s menu introduction.
+# Start time in the silent 25 fps demonstration, cue, instruction, focus joints.
 MOVES = (
-    (0, "左右平移", "慢慢移向一侧，再换向回中。"),
-    (7, "上下抬放", "先抬高，再放低，留出桌面间隙。"),
-    (14, "画圈转腕", "在空中画个小圈，轻轻转动手腕。"),
-    (22, "模拟抓取", "空中下探、抬起，再换个位置。"),
+    (0, "底座转向", "带动底座，向两侧缓慢扫过。", (1,)),
+    (10, "上臂旋转", "转动上臂，让前臂向两侧摆动。", (3,)),
+    (20, "前臂旋转", "沿前臂长轴转动，再反向转回。", (5,)),
+    (30, "手腕摆动", "左右摆腕，配合轻微俯仰。", (6, 7)),
+    (40, "远近伸收", "向远处伸展，再抬高收回。", (2, 4)),
+    (50, "斜向换侧", "从一侧低处斜移到另一侧高处。", (1, 2, 4)),
+    (60, "左右平移", "慢慢移向一侧，再换向回中。", (1, 3)),
+    (67, "上下抬放", "先抬高，再放低，留出桌面间隙。", (2, 4)),
+    (74, "画圈转腕", "在空中画个小圈，轻轻转动手腕。", (5, 6, 7)),
+    (82, "模拟抓取", "空中下探、抬起，再换个位置。", (2, 4, 7)),
 )
 TIPS = ("先从小幅动作开始", "换一个起点", "换一个高度", "平稳地改变快慢", "换个方向重复")
-LOOP = 3000  # 30 seconds at 100 Hz
+LOOP = 9000  # 90 seconds at 100 Hz
 
 
 def cue(samples, complete=False):
@@ -23,14 +29,14 @@ def cue(samples, complete=False):
         samples -= 1
     cycle, offset = divmod(samples, LOOP)
     i = max(j for j, step in enumerate(MOVES) if step[0]*100 <= offset)
-    start, name, hint = MOVES[i]
-    end, next_name, _ = MOVES[(i+1) % len(MOVES)]
-    length = ((end or 30)-start)*100
+    start, name, hint, focus = MOVES[i]
+    end, next_name, _, _ = MOVES[(i+1) % len(MOVES)]
+    length = (end*100 or LOOP)-start*100
     done = length if complete else offset-start*100
-    return dict(index=i, name=name, hint=hint, following=next_name, lap=cycle+1,
+    return dict(index=i, name=name, hint=hint, following=next_name, lap=cycle+1, focus=focus,
                 end=cycle*LOOP+start*100+length,
                 tip=TIPS[cycle % len(TIPS)], remaining=(length-done+99)//100,
-                fraction=done/length, frame=200+offset//4)
+                fraction=done/length, frame=offset//4)
 
 
 def status_line(samples, complete=False):
@@ -38,7 +44,8 @@ def status_line(samples, complete=False):
     if complete:
         return (f"第 {step['lap']} 轮 · {step['name']}已完成，录制已暂停"
                 f" · 按 R 开始{step['following']}，Q 保存退出")
-    return (f"第 {step['lap']} 轮 · {step['name']} 还剩 {step['remaining']} 秒"
+    focus = ' '.join(f"J{j}" for j in step['focus'])
+    return (f"第 {step['lap']} 轮 · {step['name']}（{focus}）还剩 {step['remaining']} 秒"
             f" · 接下来 {step['following']} · {step['tip']}")
 
 
@@ -102,11 +109,12 @@ class Guide:
                 self._fallback(exc)
         return None
 
-    def show(self, now, samples, mode, state, hz, recorded=None):
+    def show(self, now, samples, mode, state, hz, recorded=None, spans=None):
         if self.sock is None or (now < self.next_report and state == self.last_state):
             return
         try:
-            self.sock.send(json.dumps([samples, mode, state, hz, recorded]).encode())
+            packet = [samples, mode, state, hz, recorded, spans.snapshot() if spans else None]
+            self.sock.send(json.dumps(packet).encode())
             self.last_state = state
             self.next_report = now+.034
         except BlockingIOError:
