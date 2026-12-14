@@ -46,6 +46,16 @@ def samples(decoder, start=0, stop=100, mode="mit", omit=()):
 
 
 class NextTest(unittest.TestCase):
+    def test_estimation_menu_does_not_record(self):
+        args = SimpleNamespace(mode="mit")
+        actions = []
+        with patch("builtins.input", side_effect=["2", "1", "m", "3", "4", "5", "6", "b"]), \
+                patch("builtins.print"), \
+                patch.object(cli, "execute", lambda a: actions.append((a.action, a.mode))):
+            cli.menu(args)
+        self.assertEqual(actions, [("check", "mit"), ("train", "js"), ("monitor", "js"),
+                                   ("preview", "js"), ("coverage", "js")])
+
     def test_guide_loop(self):
         self.assertEqual(len(MOVES), 10)
         self.assertEqual(LOOP, 18000)

@@ -39,6 +39,8 @@ if [[ "$2" == check ]]; then exit 1; fi
 """)
     executable(tmp_path/"dual_arm_teleop/teleop", 'echo "old driver $*" >> "$EVENTS"')
     executable(tmp_path/"scripts/student_right", 'echo "old $*" >> "$EVENTS"')
+    executable(tmp_path/"scripts/student_observe", 'echo "old observe" >> "$EVENTS"')
+    executable(tmp_path/"scripts/nero_next", 'echo "next $*" >> "$EVENTS"')
     events = tmp_path/"events"
     events.touch()
     env = dict(os.environ, EVENTS=str(events), XDG_STATE_HOME=str(tmp_path))
@@ -51,11 +53,22 @@ if [[ "$2" == check ]]; then exit 1; fi
     return run
 
 
+def test_recording_menu_and_removed_main_keys(menu, tmp_path):
+    # Stop the gripper recorder before sourcing ROS or opening a CAN interface.
+    tui = tmp_path/"tui"
+    tui.write_text(tui.read_text().replace("record_right_gripper() (", 'record_right_gripper() (\n  echo gripper >> "$EVENTS"; exit 0'))
+    text, calls = menu("5\n6\n4\n1\n2\nM\n2\nb\n4\n2\nb\n7\nq\n")
+    assert "5. 右从臂 Student" not in text and "6. 右从臂 Student" not in text
+    assert "夹爪原始数据" in text and "监听 JS" in text
+    assert calls == ["gripper", "next record --mode mit", "next record --mode js",
+                     "next record --mode mit", "next "]
+
+
 def test_topcam_readonly_and_failure_return_to_menu(menu):
-    text, calls = menu("9\n0\n2\n3\nb\n5\nq\n")
+    text, calls = menu("9\n0\n2\n3\nb\nq\n")
     assert "TopCam 操作未完成" in text
     assert calls == ["student none topcam offline student", "student none topcam check student",
-                     "student none topcam preview student", "old deploy"]
+                     "student none topcam preview student"]
 
 
 def test_wide_is_explicit_and_does_not_replace_default(menu, tmp_path):
@@ -70,8 +83,8 @@ def test_wide_is_explicit_and_does_not_replace_default(menu, tmp_path):
 
 
 def test_missing_wide_deployment_never_starts_another_policy(menu):
-    text, calls = menu("9\nw\n4\nb\n5\nq\n")
-    assert '未找到完整' in text and calls == ['old deploy']
+    text, calls = menu("9\nw\n4\nb\nq\n")
+    assert '未找到完整' in text and not calls
 
 
 def test_centered_routes_all_modes_and_resets_on_reentry(menu, tmp_path):

@@ -230,10 +230,10 @@ def execute(args):
 
 
 def menu(args):
-    options = {"1": "check", "2": "record", "3": "train", "4": "monitor", "5": "preview", "6": "coverage"}
+    options = {"1": "check", "3": "train", "4": "monitor", "5": "preview", "6": "coverage"}
     while True:
         print(f"\nNEXT · 右从臂 · {args.mode.upper()} · 不使能、不控制机械臂")
-        print("  1. 只读检查七轴信号\n  2. 跟随示范录制（R 准备，运动后开录，每段自动暂停，Q 保存退出）")
+        print("  1. 只读检查七轴信号")
         print("  3. 训练并验证本模式模型\n  4. 只读显示七轴外力矩")
         print("  5. 离线预览十个动作（不连接 CAN）")
         print("  6. 查看已保存数据的七轴角度范围和单段最大跨度")
@@ -244,6 +244,8 @@ def menu(args):
                 return
             if key == "m":
                 args.mode = "js" if args.mode == "mit" else "mit"
+            elif key == "2":
+                print("NEXT 录制已移至主菜单 4 → 2。")
             elif key in options:
                 args.action = options[key]
                 execute(args)

@@ -97,7 +97,15 @@ show_follower() {
 }
 
 main_menu() {
-  printf '\nBrian\n  1. 激活 CAN 口\n  2. teleop\n  3. FoundationPose 相机预览\n  4. 右从臂夹爪原始数据录制（MCAP）\n  5. 右从臂 Student 真机部署 · 先张爪版（50 Hz，M 回位 → RUN 确认 → N 每次 10 步或 G 连续 move_js，S 切回 MIT 保持末条七轴和夹爪目标）\n  6. 右从臂 Student 只读推理（不使能、不运动）\n  7. NEXT 右从臂外力矩估计（只读采集、训练、推理）\n  8. TopCam 相机标定（RGB 内参 / 右臂笔尖手眼标定 · A4）\n  9. TopCam 蒸馏 Student · 右臂抓取（100 Hz MIT + FoundationPose 跟踪预测）\n  q. 退出\n'
+  printf '\nBrian\n'
+  echo '  1. 激活 CAN 口'
+  echo '  2. teleop'
+  echo '  3. FoundationPose 相机预览'
+  echo '  4. 录制（夹爪原始数据 / NEXT 动作示范）'
+  echo '  7. NEXT 右从臂外力矩估计（检查、训练、推理）'
+  echo '  8. TopCam 相机标定（RGB 内参 / 右臂笔尖手眼标定 · A4）'
+  echo '  9. TopCam 蒸馏 Student · 右臂抓取（100 Hz MIT + FoundationPose 跟踪预测）'
+  echo '  q. 退出'
 }
 
 topcam_menu() {
@@ -170,6 +178,31 @@ record_right_gripper() (
   /usr/bin/python3 scripts/record_right_gripper.py --binding "${NERO_RIGHT_FOLLOWER_CAN:?}"
 )
 
+record_menu() {
+  printf '\n录制 · 只读监听右从臂\n'
+  echo '  1. 夹爪原始数据（MCAP，按 q 保存退出）'
+  echo "  2. NEXT 动作示范与录制（H5，监听 ${1:-MIT}，R 准备，Q 保存退出）"
+  echo '  m. 切换 NEXT 监听模式 MIT / JS'
+  echo '  b. 返回主菜单'
+}
+
+record_session() {
+  local choice mode=mit
+  while true; do
+    check_follower
+    record_menu "${mode^^}"
+    read -rp '录制 > ' choice || exit 0
+    case "$choice" in
+      1) record_right_gripper || continue ;;
+      2) ../scripts/nero_next record --mode "$mode" || continue ;;
+      m|M) if [[ "$mode" == mit ]]; then mode=js; else mode=mit; fi ;;
+      b|B) return 0 ;;
+      q|Q) exit 0 ;;
+      *) echo '请输入 1、2、m 或 b。' ;;
+    esac
+  done
+}
+
 calibrate_topcam() {
   # Keep the menu alive while the foreground server handles the terminal's SIGINT.
   local status=0
@@ -183,7 +216,7 @@ calibrate_topcam() {
 }
 
 case "${1:-}" in
-  --help|-h) main_menu; teleop_menu; topcam_menu; exit 0 ;;
+  --help|-h) main_menu; teleop_menu; record_menu; topcam_menu; exit 0 ;;
   right-gripper) record_right_gripper; exit $? ;;
   "") ;;
   *) echo '用法：tui' >&2; exit 2 ;;
@@ -211,13 +244,11 @@ while true; do
         ./teleop right "$role" --require-up || continue
       done ;;
     3) ../.foundationpose/preview || continue ;;
-    4) record_right_gripper || continue ;;
-    5) ../scripts/student_right deploy || continue ;;
-    6) ../scripts/student_observe || continue ;;
+    4) record_session ;;
     7) ../scripts/nero_next || continue ;;
     8) calibrate_topcam ;;
     9) topcam_session ;;
     q|Q) exit 0 ;;
-    *) echo '请输入 1 至 9 或 q。' ;;
+    *) echo '请输入 1 至 4、7 至 9 或 q。' ;;
   esac
 done

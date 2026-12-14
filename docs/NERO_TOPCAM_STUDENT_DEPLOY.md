@@ -1,6 +1,6 @@
 # Legion 右臂 TopCam 蒸馏版部署
 
-2026-12-14。在 Legion 图形桌面新开 `tui` 选 **9**，进入 **TopCam 蒸馏 Student · 右臂抓取**。主菜单 5 仍是原来的 50 Hz JS。按 C 选择[20 × 30 cm 相机居中版](NERO_TOPCAM_CENTERED_02.md)，W 选择 30 × 30 cm。9 的默认版使用独立目录 `/home/zeno/Brian/compliant/outputs/topcam_fp_student_20261214_100hz`。接入时在线的旧右从臂缺少 `student_direct_mit_prefix`，只读检查会报告这一项。没有重启该进程或执行真实抓取。
+2026-12-14。在 Legion 图形桌面新开 `tui` 选 **9**，进入 **TopCam 蒸馏 Student · 右臂抓取**。按 C 选择[20 × 30 cm 相机居中版](NERO_TOPCAM_CENTERED_02.md)，W 选择 30 × 30 cm。9 的默认版使用独立目录 `/home/zeno/Brian/compliant/outputs/topcam_fp_student_20261214_100hz`。接入时在线的旧右从臂缺少 `student_direct_mit_prefix`，只读检查会报告这一项。没有重启该进程或执行真实抓取。
 
 ## 实机下探记录
 
