@@ -214,7 +214,7 @@ async function display(s) {
     if (s.tcp && !s.issue) addButton('确认 TCP','confirm');
     if (s.can_accept_tcp_error) addButton('接受当前误差，继续标定','accept_tcp_error');
     if (s.tcp && s.issue && s.can_accept_tcp_error === undefined) {
-      el('warning').textContent += ' 当前服务仍是旧版，请在标定终端按 Ctrl+C 后重新选 6，回到笔尖页恢复姿态。';
+      el('warning').textContent += ' 当前服务仍是旧版，请在标定终端按 Ctrl+C 后重新选 7，回到笔尖页恢复姿态。';
     }
   }
   if (p === 'train' || p === 'check') addButton('记录当前触点','record',true);

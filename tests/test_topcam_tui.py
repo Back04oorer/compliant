@@ -42,6 +42,7 @@ if [[ "$2" == check ]]; then exit 1; fi
     executable(centered/"scripts/student_right", launcher.replace(
         'echo "student ', 'echo "centered '))
     (centered/"topcam.sha256").touch()
+    executable(tmp_path/".foundationpose/preview", 'echo camera >> "$EVENTS"')
     executable(tmp_path/"scripts/topcam_calibration", 'echo calibration >> "$EVENTS"')
     executable(tmp_path/"dual_arm_teleop/teleop", 'echo "old driver $*" >> "$EVENTS"')
     executable(tmp_path/"scripts/student_right", 'echo "old $*" >> "$EVENTS"')
@@ -63,22 +64,22 @@ def test_recording_menu_and_renumbered_main_keys(menu, tmp_path):
     # Stop the gripper recorder before sourcing ROS or opening a CAN interface.
     tui = tmp_path/"tui"
     tui.write_text(tui.read_text().replace("record_right_gripper() (", 'record_right_gripper() (\n  echo gripper >> "$EVENTS"; exit 0'))
-    text, calls = menu("8\n9\n4\n1\n2\nM\n2\nb\n4\n2\nb\n5\n6\nq\n")
-    assert "5. NEXT 右从臂" in text and "6. TopCam 相机" in text and "7. TopCam 蒸馏" in text
+    text, calls = menu("9\n4\n5\n1\n2\nM\n2\nb\n5\n2\nb\n6\n7\nq\n")
+    assert "6. NEXT 右从臂" in text and "7. TopCam 相机" in text and "8. TopCam 蒸馏" in text
     assert "夹爪原始数据" in text and "监听 MIT" in text
     assert "JS" not in text and "切换 NEXT 监听模式" not in text
-    assert calls == ["gripper", "next record", "next record", "next record", "next ", "calibration"]
+    assert calls == ["camera", "gripper", "next record", "next record", "next record", "next ", "calibration"]
 
 
 def test_teleop_has_no_recording_shortcut(menu):
-    text, calls = menu("2\n3\n4\nb\nq\n")
+    text, calls = menu("3\n1\n2\n3\nb\nq\n")
     assert "NEXT 动作示范与录制" not in text
-    assert calls == (["next feedback"] if "3. 右主臂力反馈对比" in text else [])
+    assert calls == ["old driver right leader --require-up", "next feedback"]
 
 
 def test_centered_is_default_for_all_modes(menu):
-    text, calls = menu("7\n5\n2\n3\n4\nb\nq\n")
-    assert "当前 20 × 30 cm" in text and "5. 离线自检" in text
+    text, calls = menu("8\n4\n1\n2\n3\nb\nq\n")
+    assert "当前 20 × 30 cm" in text and "4. 离线自检" in text
     assert "TopCam 操作未完成" in text
     assert calls == [f"centered none topcam {mode} centered"
                      for mode in ("offline", "check", "preview", "deploy")]
@@ -88,7 +89,7 @@ def test_wide_and_original_are_explicit_and_reset_on_reentry(menu, tmp_path):
     wide = tmp_path/"outputs/topcam_fp_wide_20261214_100hz"
     executable(wide/"scripts/student_right", 'echo "wide $*" >> "$EVENTS"')
     (wide/"topcam.sha256").touch()
-    text, calls = menu("7\nw\n5\n2\n3\n4\nC\n5\ns\n5\nb\n7\n5\nq\n")
+    text, calls = menu("8\nw\n4\n1\n2\n3\nC\n4\ns\n4\nb\n8\n4\nq\n")
     assert "当前 30 × 30 cm" in text and "当前 5 × 9 cm" in text
     assert calls == ["wide topcam offline wide", "wide topcam check wide",
                      "wide topcam preview wide", "wide topcam deploy wide",
@@ -97,19 +98,19 @@ def test_wide_and_original_are_explicit_and_reset_on_reentry(menu, tmp_path):
 
 
 def test_missing_wide_deployment_never_starts_another_policy(menu):
-    text, calls = menu("7\nw\n4\nb\nq\n")
+    text, calls = menu("8\nw\n3\nb\nq\n")
     assert '未找到完整' in text and not calls
 
 
 def test_missing_centered_never_falls_back(menu, tmp_path):
     (tmp_path/"outputs/topcam_fp_center_20x30_02_100hz/topcam.sha256").unlink()
-    text, calls = menu("7\n4\nq\n")
+    text, calls = menu("8\n3\nq\n")
     assert '未找到完整' in text and not calls
 
 
 def test_topcam_log_return_reuses_driver_and_quit_reaps_it(menu):
-    text, calls = menu("7\n1\nb2\n1\nb4\nb\n2\n1\nb\nq\n")
-    assert "本窗口已启动另一版" in text
+    text, calls = menu("2\nb8\n1\nb\n2\nb8\n3\nb\nq\n")
+    assert "查看右从臂日志（PID" in text
     pid = int(calls[0].split()[1])
     assert calls == [f"driver {pid} right follower --require-up",
                      f"centered {pid} topcam check centered", f"centered {pid} topcam deploy centered"]
@@ -119,6 +120,12 @@ def test_topcam_log_return_reuses_driver_and_quit_reaps_it(menu):
 
 def test_corrupt_candidate_cannot_start_driver(menu, tmp_path):
     (tmp_path/"outputs/topcam_fp_student_20261214_100hz/dual_arm_teleop/teleop").write_text("exit 1")
-    text, calls = menu("7\n1\nb\nq\n")
+    text, calls = menu("2\nq\n")
     assert "未启动从臂" in text
     assert not calls
+
+
+def test_missing_driver_never_runs_legacy_follower(menu, tmp_path):
+    (tmp_path/"outputs/topcam_fp_student_20261214_100hz/dual_arm_teleop/teleop").unlink()
+    text, calls = menu("2\nq\n")
+    assert "未启动从臂" in text and not calls

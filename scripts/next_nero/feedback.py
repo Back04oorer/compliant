@@ -105,7 +105,7 @@ def main():
         try:
             peer.connect(address(interface))
         except ConnectionRefusedError as exc:
-            raise RuntimeError("未检测到新版右主臂。请确认旧主臂进程已停止，再用 tui → 2 → 2 启动新版。") from exc
+            raise RuntimeError("未检测到新版右主臂。请确认旧主臂进程已停止，再用 tui → 3 → 1 启动新版。") from exc
         if not same_user(peer) or peer.recv(16) != b"OK":
             raise RuntimeError("主臂拒绝连接，请检查是否已打开对比终端")
         print(f"右主臂 · 从臂 {interface} · 加载 MIT 模型 {RUN.name}")
