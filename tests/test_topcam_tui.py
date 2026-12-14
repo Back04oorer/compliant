@@ -59,9 +59,9 @@ def test_recording_menu_and_removed_main_keys(menu, tmp_path):
     tui.write_text(tui.read_text().replace("record_right_gripper() (", 'record_right_gripper() (\n  echo gripper >> "$EVENTS"; exit 0'))
     text, calls = menu("5\n6\n4\n1\n2\nM\n2\nb\n4\n2\nb\n7\nq\n")
     assert "5. 右从臂 Student" not in text and "6. 右从臂 Student" not in text
-    assert "夹爪原始数据" in text and "监听 JS" in text
-    assert calls == ["gripper", "next record --mode mit", "next record --mode js",
-                     "next record --mode mit", "next "]
+    assert "夹爪原始数据" in text and "监听 MIT" in text
+    assert "JS" not in text and "切换 NEXT 监听模式" not in text
+    assert calls == ["gripper", "next record", "next record", "next record", "next "]
 
 
 def test_topcam_readonly_and_failure_return_to_menu(menu):

@@ -16,7 +16,7 @@ import numpy as np
 from can_by_serial import resolve_can
 from .guide import Guide, LOOP, REPEATS, accepted, cue, status_line
 from .ranges import JointRanges, report as report_ranges
-from .stream import Decoder, HISTORY, MotionStart, listen
+from .stream import Decoder, HISTORY, MODE, MotionStart, listen
 from .pipeline import Monitor, Recording, profile, train_model
 
 
@@ -65,7 +65,7 @@ def preview(args):
                 running = not running
                 last = -1
             n = int(elapsed*100)
-            guide.show(now, n, args.mode, "preview" if running else "preview_pause", 0)
+            guide.show(now, n, MODE, "preview" if running else "preview_pause", 0)
             if n//100 != last:
                 print("预览" if running else "已暂停", status_line(n, preview=True))
                 last = n//100
@@ -77,7 +77,7 @@ def observe(args, root, metadata):
     if not binding:
         raise ValueError("缺少 NERO_RIGHT_FOLLOWER_CAN")
     interface = resolve_can(binding[7:]) if binding.startswith("serial:") else binding
-    decoder = Decoder(args.mode)
+    decoder = Decoder()
     recorder = monitor = None
     spans = JointRanges()
     active = False
@@ -89,7 +89,7 @@ def observe(args, root, metadata):
         if run is None:
             files = sorted((root/"models").glob("*/nero_single_*/validation.json"))
             if not files:
-                raise ValueError("没有已训练的同模式模型，请先完成录制和训练")
+                raise ValueError("没有已训练的 MIT 模型，请先完成录制和训练")
             run = files[-1].parent
         print("只读推理，模型", run)
         monitor = Monitor(run, metadata)
@@ -99,7 +99,7 @@ def observe(args, root, metadata):
         print("先看示范，按 R 准备，右从臂动起来后开始录制。保持空载、无接触。")
         print(f"每轮 {LOOP//100} 秒，同一动作连续示范 {REPEATS} 遍后自动暂停。")
         print("R 取消等待或暂停录制，Q 保存退出。")
-    print(f"右从臂 {interface} · {args.mode.upper()} · 只收不发 · 100 Hz · q 退出")
+    print(f"右从臂 {interface} · MIT · 只收不发 · 100 Hz · q 退出")
     start = report = time.monotonic()
     count = 0
     peak = np.zeros(7)
@@ -174,7 +174,7 @@ def observe(args, root, metadata):
                         state = "pause"
                     else:
                         state = "ready" if row is not None else "waiting"
-                    guide.show(now, position, args.mode, state, speed if row is not None else 0., recorded, spans)
+                    guide.show(now, position, MODE, state, speed if row is not None else 0., recorded, spans)
                 if now-report < (.2 if monitor else 1.):
                     continue
                 speed = count/(now-report)
@@ -215,8 +215,8 @@ def observe(args, root, metadata):
 
 
 def execute(args):
-    meta = profile(args.mode, os.environ.get("NERO_RIGHT_FOLLOWER_CAN", ""))
-    root = args.root/args.mode
+    meta = profile(MODE, os.environ.get("NERO_RIGHT_FOLLOWER_CAN", ""))
+    root = args.root/MODE
     if args.action == "preview":
         preview(args)
     elif args.action == "coverage":
@@ -232,19 +232,17 @@ def execute(args):
 def menu(args):
     options = {"1": "check", "3": "train", "4": "monitor", "5": "preview", "6": "coverage"}
     while True:
-        print(f"\nNEXT · 右从臂 · {args.mode.upper()} · 不使能、不控制机械臂")
+        print("\nNEXT · 右从臂 · MIT · 不使能、不控制机械臂")
         print("  1. 只读检查七轴信号")
-        print("  3. 训练并验证本模式模型\n  4. 只读显示七轴外力矩")
+        print("  3. 训练并验证 MIT 模型\n  4. 只读显示七轴外力矩")
         print("  5. 离线预览十个动作（不连接 CAN）")
         print("  6. 查看已保存数据的七轴角度范围和单段最大跨度")
-        print("  m. 切换监听模式 MIT / JS（只影响 NEXT）\n  b. 返回")
+        print("  b. 返回")
         try:
             key = input("NEXT > ").strip().lower()
             if key in ("b", "q"):
                 return
-            if key == "m":
-                args.mode = "js" if args.mode == "mit" else "mit"
-            elif key == "2":
+            if key == "2":
                 print("NEXT 录制已移至主菜单 4 → 2。")
             elif key in options:
                 args.action = options[key]
@@ -258,9 +256,10 @@ def menu(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["menu","check","record","train","monitor","preview","coverage"], nargs="?", default="menu")
-    parser.add_argument("--mode", choices=["mit","js"], default="mit")
+    # Accept existing MIT launch commands without advertising a mode selector.
+    parser.add_argument("--mode", choices=[MODE], help=argparse.SUPPRESS)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2]/"runs/nero_next")
-    parser.add_argument("--data", type=Path, nargs="+", help="指定训练 H5 文件，默认使用本模式全部记录")
+    parser.add_argument("--data", type=Path, nargs="+", help="指定训练 H5 文件，默认使用全部 MIT 记录")
     parser.add_argument("--run", type=Path, help="指定推理模型目录")
     parser.add_argument("--device", choices=["auto","cpu","cuda"], default="auto")
     parser.add_argument("--epochs", type=int, default=20)

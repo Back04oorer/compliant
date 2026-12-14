@@ -7,8 +7,9 @@ import time
 
 import numpy as np
 
-from student_feedback import COMMAND_IDS, FRAME, JOINT_IDS, JS_TARGETS, MIT_TARGETS
+from student_feedback import COMMAND_IDS, FRAME, JOINT_IDS, MIT_TARGETS
 
+MODE = "mit"
 MOTOR_IDS = tuple(range(0x251, 0x258))
 WATCH = set(JOINT_IDS) | set(MOTOR_IDS) | COMMAND_IDS
 # Same signed A -> joint N m conversion as pyAgxArm msgs/nero/default/feedback/arm_feedback_high_spd.py.
@@ -53,18 +54,17 @@ def angles(frames, ids):
 class Decoder:
     """Resample completed command sets and recent feedback on a common causal grid."""
 
-    def __init__(self, mode):
+    def __init__(self, mode=MODE):
+        if mode != MODE:
+            raise ValueError("NEXT 仅支持 MIT")
         self.received = Counter()
-        self.mode = mode
-        self.cmd_ids = MIT_TARGETS if mode == "mit" else JS_TARGETS
-        self.required = (*JOINT_IDS, *MOTOR_IDS, *self.cmd_ids)
+        self.required = (*JOINT_IDS, *MOTOR_IDS, *MIT_TARGETS)
         self.reset()
 
     def reset(self):
         self.stamps, self.frames = {}, {}
         self.command = None
         self.pending = {}
-        self.js_stamp = None
         self.next_tick = self.last = None
         self.history = deque(maxlen=3)
         self.reason = "等待完整的关节角、电流和目标帧"
@@ -88,28 +88,21 @@ class Decoder:
             row = self._sample(self.next_tick)
             self.next_tick += PERIOD
         if ident == 0x151:
-            is_js = raw[:2] == b"\x01\x01" and raw[3] == 0xad
-            if is_js != (self.mode == "js"):
+            # A mode change must discard any partial or stale MIT target.
+            if raw[:2] == b"\x01\x01" and raw[3] == 0xad:
                 self._invalidate()
-            elif is_js:
-                self.js_stamp = stamp
-        elif ident in self.cmd_ids:
-            # Never assemble a target across command cycles or across modes.
-            if ident == self.cmd_ids[0]:
-                self.pending = {}
-            if self.cmd_ids[0] in self.pending or ident == self.cmd_ids[0]:
+        elif ident in MIT_TARGETS:
+            if ident == MIT_TARGETS[0]:
+                self.pending.clear()
+            if self.pending or ident == MIT_TARGETS[0]:
                 self.pending[ident] = (stamp, raw)
-            if len(self.pending) == len(self.cmd_ids):
-                times = [self.pending[i][0] for i in self.cmd_ids]
+            if len(self.pending) == len(MIT_TARGETS):
+                times = [self.pending[i][0] for i in MIT_TARGETS]
                 if max(times)-min(times) < PERIOD:
-                    frames = {i: self.pending[i][1] for i in self.cmd_ids}
-                    if self.mode == "mit":
-                        self.command = np.array([int.from_bytes(frames[i][:2], "big")
-                                                 for i in self.cmd_ids]) * (25/65535) - 12.5
-                    else:
-                        self.command = angles(frames, self.cmd_ids)
-                    self.stamps.update(zip(self.cmd_ids, times))
-                self.pending = {}
+                    positions = [int.from_bytes(self.pending[i][1][:2], "big") for i in MIT_TARGETS]
+                    self.command = np.array(positions) * (25/65535) - 12.5
+                    self.stamps.update(zip(MIT_TARGETS, times))
+                self.pending.clear()
         elif ident in COMMAND_IDS:
             self._invalidate()
         else:
@@ -117,24 +110,23 @@ class Decoder:
         return row
 
     def source_rates(self, elapsed):
-        groups = (JOINT_IDS, MOTOR_IDS, self.cmd_ids)
+        groups = (JOINT_IDS, MOTOR_IDS, MIT_TARGETS)
         rates = tuple(min(self.received[i] for i in group)/elapsed for group in groups)
         self.received.clear()
         return rates
 
     def _invalidate(self):
-        self.command = self.js_stamp = None
+        self.command = None
         self.pending.clear()
         self.history.clear()
-        self.reason = f"未检测到 {self.mode.upper()} 模式的完整目标"
+        self.reason = "未检测到完整 MIT 目标"
 
     def _sample(self, tick):
         stale = [i for i in self.required if tick-self.stamps.get(i, -10**18) > 2*PERIOD]
         if stale:
             self.reason = "缺失或超过 20 ms  " + " ".join(hex(i) for i in stale)
-        elif self.command is None or (self.mode == "js" and
-                                      (self.js_stamp is None or tick-self.js_stamp > 45_000_000)):
-            self.reason = f"等待 {self.mode.upper()} 目标及模式确认"
+        elif self.command is None:
+            self.reason = "等待完整 MIT 目标"
         else:
             q = angles(self.frames, JOINT_IDS)
             self.history.append(q)
