@@ -82,7 +82,7 @@ class BoxTracker:
                                        debug=0, debug_dir=str(debug_dir))
         self.previous_quat = None
 
-    def estimate(self, initial=False):
+    def render_rgbd(self):
         env, renderer = self.env, self.renderer
         renderer.update_scene(env.data, camera=self.camera)
         rgb = renderer.render()
@@ -93,6 +93,19 @@ class BoxTracker:
             renderer.disable_depth_rendering()
         far = env.model.vis.map.zfar * env.model.stat.extent
         depth[(depth >= far * .999) | ~np.isfinite(depth)] = 0.
+        return rgb, depth
+
+    def world_from_camera(self):
+        data = self.env.data
+        transform = np.eye(4)
+        # OpenCV camera (+x right, +y down, +z forward) to MuJoCo camera axes.
+        transform[:3, :3] = data.cam_xmat[self.camera].reshape(3, 3) @ np.diag([1., -1., -1.])
+        transform[:3, 3] = data.cam_xpos[self.camera]
+        return transform
+
+    def estimate(self, initial=False):
+        env, renderer = self.env, self.renderer
+        rgb, depth = self.render_rgbd()
         if initial:
             self.previous_quat = None
             self.estimator.pose_last = None
@@ -112,10 +125,6 @@ class BoxTracker:
         else:
             pose = self.estimator.track_one(rgb=rgb, depth=depth, K=self.K, iteration=2)
         ms = 1000 * (perf_counter() - start)
-        world_from_camera = np.eye(4)
-        # OpenCV camera (+x right, +y down, +z forward) to MuJoCo camera axes.
-        world_from_camera[:3, :3] = env.data.cam_xmat[self.camera].reshape(3, 3) @ np.diag([1., -1., -1.])
-        world_from_camera[:3, 3] = env.data.cam_xpos[self.camera]
-        observation = policy_pose(pose, world_from_camera, self.previous_quat, self.symmetries)
+        observation = policy_pose(pose, self.world_from_camera(), self.previous_quat, self.symmetries)
         self.previous_quat = observation[3:].copy()
         return observation, ms

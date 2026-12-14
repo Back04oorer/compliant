@@ -179,7 +179,8 @@ class MitStudent(StudentChecks):
         self.env.control_hz = self.control_hz
         self.progress = None
 
-    def predict(self, state, pose, *, previous_opening=None):
+    def observe(self, state, pose):
+        """Build inputs on the current feedback without advancing history or taking an action."""
         env = self.env
         q, width = np.asarray(state.q), state.width
         if (np.shape(pose) != (7,) or q.shape != (7,) or not np.isfinite(np.r_[pose, q, width]).all()
@@ -194,6 +195,13 @@ class MitStudent(StudentChecks):
         axes = ref.site_xmat[env.tip].reshape(3, 3)
         self.features, self.pending = observation(self.progress, pose, tip, axes, width, env.surface, q[5],
                                                   self.control_hz, self.center)
+        return self.features
+
+    def predict(self, state, pose, *, previous_opening=None):
+        self.observe(state, pose)
+        env = self.env
+        ref, tip = env.reference, self.pending.previous
+        q, width = np.asarray(state.q), state.width
         with torch.no_grad():
             motion = self.actor(torch.from_numpy(self.features)).numpy()
         if motion.shape != (5,) or not np.isfinite(motion).all():

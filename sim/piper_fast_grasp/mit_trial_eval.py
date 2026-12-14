@@ -28,12 +28,15 @@ def initialize(gripper, fit, checkpoint, stress):
 
 
 def run(case):
+    return trial_episode(plant, controller, case)
+
+
+def trial_episode(p, ctrl, case, *, camera=None):
+    """Optionally plug in RGB-D tracking, with no true-pose fallback on missing frames."""
     options = {}
     if 'layout' in case:
         options.update(box_xy_yaw=case['layout'], bias_xy=case['bias_xy'])
-    p = plant
     p.reset(seed=case['seed'], options=options)
-    ctrl = controller
     ctrl.progress = None
     area = SimpleNamespace(center=np.r_[p.layout_center, p.surface+.020], half_span=np.array([.025, .045]))
     clock = SimpleNamespace(now=10.)
@@ -62,9 +65,12 @@ def run(case):
         for i in range(ctrl.max_steps+1):
             state.q, state.width = p.feedback()
             state.qd = p.data.qvel[p.dofs]
-            pose = p.seen.astype(float)
-            pose[:2] += p.bias
             try:
+                if camera is None:
+                    pose = p.seen.astype(float)
+                    pose[:2] += p.bias
+                elif p.new_camera_frame(i):
+                    pose = camera(i)
                 if not i:
                     state.stamp = clock.now
                     trial.start("run", state, pose, clock.now)
@@ -78,7 +84,11 @@ def run(case):
                 return dict(report, error=str(error))
             if trial.mode == 'done':
                 break
-            assert packet['action_id'] == i+1
+            if camera is None:
+                assert packet['action_id'] == i+1
+            # During short visual dropouts the hardware keeps the last acknowledged target.
+            if not packet:
+                return dict(report, error='No initial target')
             _, _, _, _, info = p.step(packet['action'])
             if info['lost']:
                 return dict(report, error='lost')
