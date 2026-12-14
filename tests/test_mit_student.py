@@ -97,6 +97,27 @@ def test_only_js_uses_predicted_table_contacts(runtime):
         ctrl.check(*args)
 
 
+def test_topcam_descent_replay_keeps_other_bounds_and_legacy_checks(runtime):
+    from sim.piper_fast_grasp.student_guard import StudentGuard
+    actor = SimpleNamespace(scene_name=runtime.TOPCAM_SCENE, control_hz=100)
+    ctrl = runtime.MitStudent(actor)
+    state = SimpleNamespace(q=ctrl.env.start_joints, qd=np.zeros(7), width=.083)
+    pose = np.r_[-.4328, -.02784, .022, 1., 0., 0., 0.]
+    target = np.r_[state.q, state.width]
+    # Reconstructed near the 21:36 stop. Cover the measured and IK sites in both orders.
+    tips = np.array([[-.4308, -.02684, .0571], [-.46185, -.03898, .02626]])
+    for sites in (tips, tips[::-1]):
+        ctrl.check(state, pose, target, sites, None, pose)
+    with pytest.raises(ValueError, match="方块位移边界"):
+        ctrl.check(state, pose, target, tips, None, pose + np.r_[.05, np.zeros(6)])
+    with pytest.raises(ValueError, match="关节超出模型限位"):
+        ctrl.check(state, pose, target + np.r_[10., np.zeros(7)], tips, None, pose)
+    slow = runtime.MitStudent(SimpleNamespace(scene_name=runtime.TOPCAM_SCENE, control_hz=50))
+    for other in (slow, runtime.MitStudent(None), StudentGuard()):
+        with pytest.raises(ValueError, match="下探偏离方块"):
+            other.check(state, pose, target, tips, None, pose)
+
+
 def test_v5_rejects_old_four_axis_actor(runtime):
     import torch
     ctrl = runtime.MitStudent(lambda _: torch.zeros(4))

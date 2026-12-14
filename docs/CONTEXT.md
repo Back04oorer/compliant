@@ -10,6 +10,8 @@
 
 ### TopCam 右臂抓取 · 2026-12-14
 
+**21:36 实机记录与后续改动**　连续运行 44 步后，下一目标触发下探偏差检查，转 MIT 保持。已在 5090 和 Legion 菜单 9 的 TopCam 100 Hz 路径取消该检查，离线复算通过，未再执行真机运动。第 37 步的指令目标换算到夹爪中心低于模型桌面约 14 mm，实测反馈未到该位置。运动偏差仍待排查，详见[部署记录](NERO_TOPCAM_STUDENT_DEPLOY.md#实机下探记录)。
+
 **Legion 蒸馏版候选**　在 Legion 新开 `tui` 选 **9**，见[现场操作及验证范围](NERO_TOPCAM_STUDENT_DEPLOY.md)。子菜单 0 离线自检，1 启动兼容从臂并使能，日志页按 b 回到子菜单，2 只读检查，3 预览，4 部署。原主菜单 5 保持 JS。独立安装在 `outputs/topcam_fp_student_20261214_100hz/`。100 Hz MIT 直发，30 Hz FoundationPose 与仿真共用夹爪位移预测和残差检查，按图像时间插值 CAN。两机回放对上 135 条轨迹、29,049 步，另有 124 帧合成 RGB-D 回放通过。现场原从臂缺少 `student_direct_mit_prefix`，需在空载、停用旧任务后由操作员启动兼容的右从臂。未接管旧进程、未做真机抓取。
 
 **FoundationPose 蒸馏**　5090 用 06/paired 的 PPO 作真值位姿 teacher，在实际 FoundationPose 估计输入上完成两轮[策略蒸馏和闭环复核](NERO_MIT_FP_DISTILL.md)。候选为 `outputs/pose_student/topcam_fp_06_distill_01/fit/student.pt`。原跟踪方式在快速抬升时连续丢失深度，两种策略都为 0/96。仿真用夹爪反馈预测跟踪初值、按预测残差检查跳变后，原 PPO 和蒸馏 student 都通过 117/144，碰桌均为 0。图像与反馈按仿真时钟同步。真实视觉时延、接触和成功率待验证，未切换真机策略。

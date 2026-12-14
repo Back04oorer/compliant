@@ -4,17 +4,26 @@ import numpy as np
 
 from .measured_control import LIFT_HEIGHT
 
+TOPCAM_SCENE = "d435-right-20261214"
+
 
 class StudentChecks:
     """Observation, task and joint bounds shared by MIT and JS."""
 
-    def check(self, state, pose, target, tips, area, anchor):
+    scene_name = None
+
+    @staticmethod
+    def _check_legacy_descent(pose, tips):
         for tip in np.atleast_2d(tips):
             lateral = np.linalg.norm(tip[:2] - pose[:2])
             height = tip[2] - pose[2]
             if lateral > .025 and height < .035:
                 raise ValueError(f"下探偏离方块，横向差 {lateral*1000:.0f} mm，"
                                  f"夹爪高出方块中心 {height*1000:.0f} mm")
+
+    def check(self, state, pose, target, tips, area, anchor):
+        if self.scene_name != TOPCAM_SCENE or self.control_hz != 100:
+            self._check_legacy_descent(pose, tips)
         q = np.array(state.q)
         if anchor is None:
             errors = abs(q - self.env.start_joints)

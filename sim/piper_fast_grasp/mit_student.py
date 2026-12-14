@@ -10,7 +10,7 @@ from torch import nn
 
 from .env import VerticalLift20Env
 from .model import D435_CUBE, D435_20261214, URDF
-from .student_guard import StudentChecks
+from .student_guard import StudentChecks, TOPCAM_SCENE
 
 PROFILE = "mit_sysid_121443_v5"
 CHECKPOINT = Path(__file__).resolve().parents[2]/"outputs/pose_student"/PROFILE/"student.pt"
@@ -20,7 +20,6 @@ TRIAL_SECONDS = 9
 MAX_STEPS = TRIAL_SECONDS*DEFAULT_HZ
 FEATURES = 12
 DEFAULT_SCENE = "d435-right-cube"
-TOPCAM_SCENE = "d435-right-20261214"
 MIT_SCENES = {DEFAULT_SCENE: D435_CUBE, TOPCAM_SCENE: D435_20261214}
 
 
