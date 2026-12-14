@@ -17,10 +17,11 @@ class MeasuredCubeEnv(VerticalLift20Env):
     lift_target = LIFT_HEIGHT
     hold_seconds = HOLD_SECONDS
     episode_steps = 600
+    gripper_config = ROOT/'config/student_right_gripper.json'
 
     def __init__(self):
         super().__init__(scene=D435_CUBE)
-        self.force_scale = json.loads((ROOT/'config/student_right_gripper.json').read_text())['simulated_amplitude']
+        self.force_scale = json.loads(self.gripper_config.read_text())['simulated_amplitude']
 
     def reset(self, **kwargs):
         obs, info = super().reset(**kwargs)

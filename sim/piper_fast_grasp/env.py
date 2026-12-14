@@ -74,6 +74,32 @@ class FastGraspEnv(gym.Env):
         self.renderer = None
         self.done = True
 
+    def apply_arm_fit(self, parameters):
+        """Install an offline seven-axis fit before reset, preserving object and jaw physics.
+
+        Keep the controller's velocity lead unchanged. The Kp used to convert
+        bias torque to a position offset must match the actuator itself.
+        """
+        if not self.done:
+            raise RuntimeError("Apply arm dynamics between episodes")
+        kp, kv, inertia, friction = [np.asarray(parameters[key], dtype=float)
+                                     for key in ('kp', 'kv', 'armature', 'frictionloss')]
+        for x in (kp, kv, inertia, friction):
+            if x.shape != (7,) or not np.isfinite(x).all() or np.any(x < 0):
+                raise ValueError("Expected seven finite nonnegative values per arm parameter")
+        if np.any(kp == 0):
+            raise ValueError("Position gains must be positive")
+        if not 0 <= float(parameters['delay_ms']) < 1e-6:
+            raise ValueError("This grasp environment requires a zero-delay fit")
+        m = self.model
+        m.actuator_gainprm[self.arm, 0] = kp
+        m.actuator_biasprm[self.arm, 1] = -kp
+        m.actuator_biasprm[self.arm, 2] = -kv
+        m.dof_armature[self.dofs] = inertia
+        m.dof_frictionloss[self.dofs] = friction
+        mujoco.mj_setConst(m, self.data)
+        self.kp = kp.copy()
+
     def _observe(self):
         d = self.data
         return np.concatenate((d.joint('box_free').qpos, d.qpos[self.qa], d.qvel[self.dofs],
