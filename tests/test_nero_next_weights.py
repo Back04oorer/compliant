@@ -23,17 +23,25 @@ class WeightTests(unittest.TestCase):
         with patch("builtins.input", side_effect=AssertionError("unexpected prompt")):
             geom = w.parameters(args)
         self.assertEqual(args.grams, [1000.])
-        self.assertEqual(args.point_mm, [0., 0., 129.])
+        self.assertEqual(args.point_mm, [0., 0., 100.])
+        self.assertEqual(args.point_source, "photo_estimate_inverted_bolt")
         stamps, raw = w.synthetic(geom, 1000., 149, inverted_1kg=True)
         q = w.stable_pose(stamps, raw)
         ref = geom.reference(q, 1000.)
         # Moving the center of mass along the vertical force line preserves all torques.
-        np.testing.assert_allclose(ref, w.Geometry([50., 0., 129.]).reference(q, 1000.), atol=1e-7)
-        np.testing.assert_allclose(ref, [0., 4.011, -1.166, -3.910, .438, 0., -1.633], atol=.001)
+        np.testing.assert_allclose(ref, w.Geometry([50., 0., 100.]).reference(q, 1000.), atol=1e-7)
+        np.testing.assert_allclose(ref, [0., 3.782, -1.100, -3.643, .362, 0., -1.348], atol=.001)
         for mass, point in (([200.], None), (None, [0., 0., 120.])):
             args.grams, args.point_mm = mass, point
             with self.assertRaises(ValueError):
                 w.parameters(args)
+
+    def test_photo_point_is_only_for_inverted_preset(self):
+        for point, expected in ((None, [0., 0., 129.]), ([1., 2., 90.], [1., 2., 90.])):
+            args = w.argparse.Namespace(inverted_1kg=False, grams=None, point_mm=point, demo=True)
+            w.parameters(args)
+            self.assertEqual(args.point_mm, expected)
+            self.assertFalse(hasattr(args, "point_source"))
 
     def test_torque_is_potential_energy_derivative(self):
         # Use FK only, independent of the Jacobian and the point-shift code.

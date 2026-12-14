@@ -24,6 +24,8 @@ A_SCALE = np.array([1., .96, .97, .95, 1., 1., 1.])
 SPAN_DEG = .25
 PAIR_DEG = .5
 MIN_REF_NM = .05
+# Side photo: bolt axis about 35 mm behind the URDF fingertip at Z=135.8 mm.
+INVERTED_Z_MM = 100.
 
 
 class Geometry:
@@ -169,9 +171,10 @@ def parameters(args):
         if args.grams is not None or args.point_mm is not None:
             raise ValueError("--1kg 已指定质量与作用点。自定义时请去掉 --1kg")
         args.grams = [1000.]
-        args.point_mm = [0., 0., 129.]
+        args.point_mm = [0., 0., INVERTED_Z_MM]
+        args.point_source = "photo_estimate_inverted_bolt"
         print("倒置砝码预设 · 圆盘在上，螺杆竖直向下。假设新增总质量为 1000 g，"
-              "重力线穿过模型夹点。129 mm 是模型估值，未实测。")
+              f"重力线穿过夹爪中线。Z ≈ {INVERTED_Z_MM:g} mm 为照片估值，未经实测。")
     if args.grams is None:
         args.grams = [100., 200.] if args.demo else [
             float(x) for x in input("各轮相对空载的新增总质量 (g)，空格分隔 › ").split()]
@@ -243,6 +246,8 @@ def run(args):
         else:
             rows = list(compare(ref, empty, residual, a-a_empty))
             report(folder/"summary.csv", trial, grams, rows)
+            if args.inverted_1kg:
+                print(f"作用线水平偏移 10 mm 时，单轴参考力矩最多变化 {G*.01:.3f} N·m。")
     print("结果见", folder/"summary.csv")
     print("静态增量扣除了空载偏差。原始 MAE 保留偏差。此测试不验证动态接触或夹持力。")
 
@@ -252,7 +257,7 @@ def main():
                                      description="右从臂 NEXT 静态砝码验证，每次运行验证一个姿态。")
     parser.add_argument("--demo", action="store_true", help="离线合成演示，不连接 CAN")
     parser.add_argument("--1kg", dest="inverted_1kg", action="store_true",
-                        help="倒置砝码预设，总质量 1000 g，等效作用点为模型夹点 (0, 0, 129) mm")
+                        help=f"倒置砝码预设，总质量 1000 g，照片估计作用点 (0, 0, {INVERTED_Z_MM:g}) mm")
     parser.add_argument("--grams", type=float, nargs="+", help="各轮相对空载的新增总质量 (g)")
     parser.add_argument("--point-mm", type=float, nargs=3, metavar=("X", "Y", "Z"),
                         help="gripper_base 下的作用点坐标 (mm)")
