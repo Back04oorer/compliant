@@ -1,3 +1,5 @@
+import {paintPreview, streamPreview, targetPixel} from './pen_preview.js';
+
 const el = id => document.getElementById(id);
 const mm = x => Number.isFinite(x) ? x.toFixed(2) + ' mm' : '—';
 let current, busy = false, photo;
@@ -5,7 +7,7 @@ const phases = {
   idle: [0, '选择内参，检查右从臂', '请先结束其他顶视预览。开始时检查右臂反馈，不会移动机械臂。'],
   pivot: [0, '固定笔尖，变换笔杆朝向', '用同一个固定点，分别向前后、左右倾斜笔杆。至少记录 6 个不同姿态。每次先离开接触面，换姿态后再轻触原点。'],
   board: [1, '拍摄固定的标定板', '将笔和手臂移出画面。板子固定好以后，直到本轮结束都不能移动它或相机。'],
-  train: [2, '轻触橙圈中心', '按定格图对准对应的黑白格交点。接触时不要压弯纸面。'],
+  train: [2, '轻触橙圈中心', '开启实时画面观察笔尖。对准后记录触点，无需重拍。请勿移动板或相机。'],
   review: [2, '确认拟合点', '如有误触可撤销。确认后将锁定手眼变换，后续验证点不再参与拟合。'],
   verify_photo: [3, '移开手臂，拍摄验证图', '保持板和相机原位。这次拍照会检查板面位移，并选取另一组角点。'],
   check: [3, '独立验证 · 轻触橙圈中心', '依次轻触未用于拟合的角点。所有验证点都会计入最终误差。'],
@@ -13,6 +15,72 @@ const phases = {
   invalid: [3, '板子或相机可能发生移动', '本轮原始记录已保留，不会导出可用变换。请检查固定情况和反光，再开始新一轮。'],
   done: [3, '验证完成', '已保存独立结果。误差为相机预测位置减去笔尖实测位置。请在实际工作区另作复核。'],
 };
+
+let preview;
+const viewToggle = el('view-toggle');
+const canPreview = () => current && !['idle', 'invalid', 'done'].includes(current.phase);
+
+function previewLayout() {
+  const on = !!preview;
+  const paired = on && !!current?.photo;
+  viewToggle.hidden = !canPreview();
+  viewToggle.textContent = on ? '关闭实时画面' : '开启实时画面';
+  viewToggle.setAttribute('aria-pressed', String(on));
+  el('feed').hidden = !on;
+  el('still').hidden = !current?.photo;
+  el('zoom-box').hidden = !on || !targetPixel(current);
+  el('drawing').hidden = on || !['idle','pivot'].includes(current?.phase);
+  el('views').classList.toggle('paired', paired);
+  document.querySelector('.grid').classList.toggle('wide', paired);
+  if (preview?.image) paintPreview(el('live'), el('zoom'), preview.image, current);
+}
+
+function clearFrame(status) {
+  el('view-status').textContent = status;
+  el('live-tip').textContent = '';
+  for (const c of [el('live'), el('zoom')]) c.getContext('2d').clearRect(0,0,c.width,c.height);
+}
+
+function openView() {
+  if (preview || !canPreview() || document.hidden) return;
+  const view = {controller:new AbortController()};
+  preview = view;
+  el('live-error').textContent = '';
+  clearFrame('正在连接 TopCam…');
+  previewLayout();
+  view.done = streamPreview(view.controller.signal, (image, legacy) => {
+    view.image = image;
+    paintPreview(el('live'), el('zoom'), image, current);
+    el('view-status').textContent = '● 实时画面';
+    el('live-tip').textContent = legacy ? '蓝圈、绿点是内参辅助线，仅对准橙色准星' :
+      targetPixel(current) ? '橙色准星固定在定格位置' : 'TopCam · 640 × 480';
+    clearTimeout(view.timeout);
+    view.timeout = setTimeout(() => {
+      view.image = null;
+      clearFrame('画面更新延迟，等待新帧…');
+    }, 1200);
+  }).catch(err => {
+    el('live-error').textContent = '实时画面已关闭。' + err.message;
+  }).finally(() => {
+    clearTimeout(view.timeout);
+    preview = null;
+    previewLayout();
+  });
+}
+
+async function closeView() {
+  if (!preview) return;
+  preview.controller.abort();
+  clearFrame('正在释放相机…');
+  await preview.done;
+}
+
+viewToggle.onclick = async () => {
+  viewToggle.blur();
+  if (preview) await closeView();
+  else openView();
+};
+document.addEventListener('visibilitychange', () => { if (document.hidden) closeView(); });
 
 function addButton(text, action, primary = false) {
   const b = document.createElement('button');
@@ -111,7 +179,8 @@ async function display(s) {
   el('info').textContent = info;
   el('chooser').hidden = p !== 'idle';
   el('reset').hidden = p === 'idle';
-  el('drawing').hidden = !['idle','pivot'].includes(p);
+  if (!canPreview()) await closeView();
+  previewLayout();
   el('badge').textContent = p === 'pivot' ? s.pivot + ' 个姿态' :
     s.target != null ? '角点 ID ' + s.target + '　' + (s[s.role]+1) + ' / ' + s[s.role+'_ids'].length :
     p === 'done' ? '验证 ' + mm(s.validation.rms_mm) : '右从臂 · 只读';
@@ -166,7 +235,9 @@ async function send(action) {
   document.querySelectorAll('button,select').forEach(e => e.disabled=true);
   el('info').textContent = action==='photo' ? '正在拍摄，请保持板面无遮挡…' :
       action==='record' ? '正在读取反馈，请保持不动…' : '正在处理…';
+  const reconnect = action === 'photo' && !!preview && !preview.controller.signal.aborted;
   try {
+    if (action === 'photo' || action === 'reset') await closeView();
     const r = await fetch('/api/pen/'+action, {method:'POST', headers:{'Content-Type':'application/json'},
       body:JSON.stringify({revision:current?.revision || '', run:el('run').value,
         resume:action==='resume' ? current.resume.sha256 : undefined})});
@@ -181,6 +252,7 @@ async function send(action) {
   } finally {
     document.querySelectorAll('button,select').forEach(e => e.disabled=false);
     busy=false;
+    if (reconnect) openView();
   }
 }
 el('reset').onclick=()=>{

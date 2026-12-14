@@ -25,6 +25,30 @@
     svg {width:100%;max-height:260px;display:block}
     #badge {font-weight:600;background:#e3efe6;color:#235e43;padding:5px 10px;border-radius:20px}
     canvas {width:100%;display:block;border-radius:9px;margin:10px 0}
+    #view-toggle {color:var(--green);border-color:#8eb7a5}
+    #view-toggle[aria-pressed=true] {background:#e3efe6}
+    #view-status {font-weight:600;color:var(--green)}
+    #live-error {color:#993a12;margin:8px 0}
+    #live-error:empty {display:none}
+    #live, #zoom {background:#112b25}
+    #live {margin:6px 0}
+    #zoom, #views.paired #image {margin:5px 0}
+    #views.paired {display:grid;grid-template-columns:2fr 1fr;gap:16px}
+    #views.paired>div {min-width:0}
+    #views.paired #still {display:grid;grid-template-columns:1fr;align-content:start}
+    #views.paired #zoom-box {order:-1}
+    #views:not(.paired) #reference-label {display:none}
+    .grid.wide {grid-template-columns:1fr}
+    .grid.wide>section+section {display:grid;grid-template-columns:1fr 1fr;gap:24px}
+    .grid.wide #actions {margin:6px 0 10px}
+    .grid.wide #info {margin:5px 0}
+    @media(min-width:801px) and (max-height:850px) {
+      .grid.wide #views {max-width:max(690px,calc((100vh - 290px)*2));margin:auto}
+    }
+    @media(max-width:720px){
+      #views.paired, .grid.wide>section+section {grid-template-columns:1fr}
+      #views.paired #still {grid-template-columns:1fr 1fr;gap:8px}
+    }
     #actions {display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}
     #actions .primary {flex:1}
     #actions [data-action="accept_tcp_error"] {background:#99460c;border-color:#99460c;color:white}
@@ -47,7 +71,10 @@
   <nav aria-label="进度"><span>01　笔尖 TCP</span><span>02　拍摄 A4 板</span><span>03　触点拟合</span><span>04　独立验证</span></nav>
   <div class="grid">
     <section>
-      <div class="line"><h2 id="title">读取内参记录…</h2><span id="badge"></span></div>
+      <div class="line"><h2 id="title">读取内参记录…</h2>
+        <div class="line"><span id="badge"></span>
+        <button id="view-toggle" type="button" aria-pressed="false" hidden>开启实时画面</button></div>
+      </div>
       <p id="info" role="status"></p>
       <div id="chooser" hidden><label for="run">已完成独立验证的 RGB 内参</label><select id="run"></select></div>
       <div id="drawing" hidden>
@@ -66,10 +93,24 @@
           </g>
         </svg>
       </div>
-      <canvas width="640" height="480" id="image" hidden aria-label="标定板定格图，橙圈标出下一触点"></canvas>
+      <div id="actions"></div>
+      <p id="live-error" role="alert"></p>
+      <div id="views">
+        <div id="feed" hidden>
+          <div class="line"><strong id="view-status" role="status"></strong><small id="live-tip"></small></div>
+          <canvas width="640" height="480" id="live" aria-label="顶视相机实时画面，橙色准星标出当前目标"></canvas>
+        </div>
+        <div id="still" hidden>
+          <div><strong id="reference-label">定格参考</strong>
+            <canvas width="640" height="480" id="image" hidden aria-label="标定板定格图，橙圈标出下一触点"></canvas>
+          </div>
+          <div id="zoom-box" hidden><strong>目标局部 · 实时放大</strong>
+            <canvas width="360" height="216" id="zoom" aria-label="当前目标附近的实时放大画面"></canvas>
+          </div>
+        </div>
+      </div>
       <p class="hint" id="legend"></p>
       <p id="warning"></p><p id="error" role="alert"></p>
-      <div id="actions"></div>
       <p class="hint" id="notice">仅读取右从臂反馈。笔尖轻触后点采集，保持不动直到提示更新。可按空格采集。</p>
       <div id="details" hidden>
         <h3>验证误差 · 毫米</h3>
@@ -77,18 +118,19 @@
       </div>
     </section>
     <section>
-      <h3>本轮记录</h3>
+      <div><h3>本轮记录</h3>
       <p id="source" class="hint"></p>
       <dl id="metrics"></dl>
-      <hr>
-      <h3>准备与操作</h3>
+      </div>
+      <div><h3>准备与操作</h3>
       <p class="hint">保持右从臂反馈在线，由你手动定位。用不回弹的笔尖，夹紧后不再调整笔或夹爪。先在同一固定点标定笔尖。</p>
       <p class="hint">固定 7 × 5 格 A4 板，核对两条 100 mm 标尺。板可倾斜，纸面须平整、外露，轻触时不能下陷或滑动。</p>
-      <p class="hint">拍照前移开遮挡，按定格图依次触点。完整板为 12 点拟合、另 12 点验证。验证仅反映这块板所在区域的误差。</p>
+      <p class="hint">拍照前移开遮挡。对点时开启实时画面，准星固定在定格图的角点上。不要移动相机或标定板。完整板为 12 点拟合、另 12 点验证。</p>
       <hr>
       <p class="hint">结果独立保存，不写回相机或机械臂。刷新保留进度。重启后仅可恢复尚未确认的笔尖姿态，重新夹笔后须重采。</p>
       <p class="hint" id="path"></p>
       <button id="reset" hidden>结束本轮，返回选择</button>
+      </div>
     </section>
   </div>
 </main></body></html>

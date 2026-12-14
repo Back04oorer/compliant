@@ -60,6 +60,15 @@ The page reads measured joint angles from `/slave_right/joint_states_single`
 through the system ROS 2 Jazzy Python. It neither starts drivers nor sends
 commands. The repository's NERO URDF defines `base_link` and `flange_link`.
 
+Click **开启实时画面** to see the pen while positioning it. The live view and
+the magnified crop mark the same corner as the frozen reference. The reticle
+stays at the saved pixel even if the pen obscures the corner. Keep the camera
+and board fixed. Check contact on the physical board, as alignment in the
+image alone cannot establish contact. Recording or undoing a touch updates
+the target. A retake replaces the reference and may change the visible IDs.
+The preview releases the camera for photos and reconnects afterwards. Hiding
+the tab stops the preview. Reopen it with the same button.
+
 1. Select a completed RGB run for the same D435i and board. Its fitted K and
    distortion vector stay together throughout the run. Hold a rigid pen with
    a fixed tip. Do not regrip it. Place the tip on one fixed reference point

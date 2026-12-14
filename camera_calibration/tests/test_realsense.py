@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from stereo_calibration.config import DEFAULT_BOARD
 from stereo_calibration.mono import CHECK, TRAIN, MonoSession, comparison
-from stereo_calibration.mono_web import create_rgb_app
+from stereo_calibration.mono_web import RGBController, create_rgb_app
 from stereo_calibration.realsense import SIZE, color_profile
 
 K = np.array([[605.0, 0, 327], [0, 605.0, 249], [0, 0, 1]])
@@ -125,6 +125,49 @@ def test_rgb_lifecycle(tmp_path):
         assert events == ["123", "released"] * 2
         client.post(path + "open")
     assert events == ["123", "released"] * 3
+
+
+def test_pen_preview_is_unannotated_and_exclusive(tmp_path):
+    events = []
+    frame = np.full((480, 640, 3), 100, np.uint8)
+
+    @contextmanager
+    def source(serial):
+        events.append(serial)
+        try:
+            yield INFO, lambda: (1, frame)
+        finally:
+            events.append("released")
+
+    app = create_rgb_app("123", tmp_path, 8765, source)
+    owner = {"X-Pen-Preview": "my-tab"}
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
+
+        def post(action, headers=owner):
+            return client.post("/api/rgb/" + action, headers=headers)
+
+        assert client.get("/pen").is_success and not events
+        assert post("open").json()["pen_preview"]
+        assert post("start").status_code == 409
+        for headers in ({}, {"X-Pen-Preview": "other-tab"}):
+            for action in ("open", "frame", "close"):
+                assert post(action, headers).status_code == 409
+        state = post("frame").json()
+        image = cv2.imdecode(np.frombuffer(base64.b64decode(state["image"]), np.uint8), 1)
+        np.testing.assert_array_equal(image, frame)
+        assert not list(tmp_path.iterdir()) and events == ["123"]
+        assert not post("close").json()["connected"]
+        assert post("open", {}).json()["connected"]
+        assert post("open").status_code == 409 and post("close").status_code == 409
+        assert post("close", {}).is_success
+        assert post("open").is_success
+    assert events == ["123", "released"] * 3
+
+    controller = RGBController("123", tmp_path, source)
+    controller.command("open", "tab")
+    controller.last -= 10
+    controller.release_if_idle()
+    assert not controller.read and events[-1] == "released"
 
 
 def test_profile_rejects_wrong_camera_mode_and_inverse_coefficients():
