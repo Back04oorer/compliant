@@ -20,10 +20,15 @@ MANIFEST = Path("config/baselines/legion.sha256")
 STATUS = {
     b"WAIT": "A 原版 · 等待连续 MIT 数据和主从臂反馈",
     b"A": "A 原版 · 主从臂保持静止后可切换",
-    b"READY": "A 原版 · 就绪，可按 B",
-    b"AB": "A → B 切入中",
-    b"B": "B NEXT",
-    b"BA": "B → A 退回中",
+    b"READY": "A 原版 · 就绪，B 50% / L 低档",
+    b"OUT": "A 原版 · 主臂或从臂超出关节限位，B 禁用",
+    b"LIMIT": "A 原版 · 超出关节限位，B 禁用，可按 L 低档",
+    b"AB": "A → B NEXT 50% 切入中",
+    b"AL": "A → L NEXT 低档切入中",
+    b"B": "B NEXT 50% · 按 A 返回原版",
+    b"CAP": "B NEXT 50% · 反馈已限幅 · 按 A 返回原版",
+    b"L": "L NEXT 低档 · 按 A 返回原版",
+    b"BA": "NEXT → A 退回中",
 }
 
 
@@ -38,12 +43,12 @@ def load_feedback_model(binding):
 
 
 def panel(peer, fd, rows, monitor):
-    print("A 原版  |  B NEXT（实际影响右主臂） |  Q 退回原版并退出对比")
-    print("默认 A。空载、无接触并扶稳主臂，等显示就绪再按 B。中断后需重新按 B。")
+    print("A 原版  |  B NEXT 50%  |  L NEXT 低档  |  Q 退回原版并退出对比")
+    print("B 力反馈更强。空载、无接触并扶稳主臂，等就绪再按键。换档先按 A，断流后需重新选择。")
     status = b"WAIT"
     last_reply = time.monotonic()
     last_display = 0.
-    last_b = -1.
+    last_select = -1.
     for row in rows:
         now = time.monotonic()
         while select.select([peer], [], [], 0)[0]:
@@ -60,10 +65,11 @@ def panel(peer, fd, rows, monitor):
                 return
             if b"a" in pressed:
                 key = b"a"
-            elif pressed == b"b":
-                if status == b"READY" and now-last_b > .8:
-                    key = b"b"
-                last_b = now
+            elif pressed in (b"b", b"l"):
+                ready = status == b"READY" or (status == b"LIMIT" and pressed == b"l")
+                if ready and now-last_select > .8:
+                    key = pressed
+                last_select = now
         residual = monitor.update(*row) if row is not None else None
         if residual is None:
             peer.sendall(b"A")
@@ -91,7 +97,7 @@ def main():
         try:
             peer.connect(address(interface))
         except ConnectionRefusedError as exc:
-            raise RuntimeError("未检测到支持对比的右主臂。请确认旧主臂进程已停止，再用 tui → 2 → 2 启动新版。") from exc
+            raise RuntimeError("未检测到支持 50% 档的右主臂。请确认旧主臂进程已停止，再用 tui → 2 → 2 启动新版。") from exc
         if not same_user(peer) or peer.recv(16) != b"OK":
             raise RuntimeError("主臂拒绝连接，请检查是否已打开对比终端")
         print(f"右主臂 · 从臂 {interface} · 加载 MIT 模型 {RUN.name}")

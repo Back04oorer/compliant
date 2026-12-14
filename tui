@@ -78,7 +78,7 @@ main_menu() {
 }
 
 teleop_menu() {
-  printf '\nteleop\n  1. right follower\n  2. right leader\n  3. NEXT 动作示范与录制（主从臂已运行时，仅读取）\n  4. 右主臂力反馈对比（主从臂已运行时，A 原版 / B NEXT）\n  b. 返回\n'
+  printf '\nteleop\n  1. right follower\n  2. right leader\n  3. NEXT 动作示范与录制（主从臂已运行时，仅读取）\n  4. 右主臂力反馈对比（主从臂已运行时，A 原版 / B NEXT 50%% / L 低档）\n  b. 返回\n'
 }
 
 record_right_gripper() (

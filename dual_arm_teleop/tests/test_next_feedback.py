@@ -13,6 +13,7 @@ from piper_nero_teleop import next_feedback as nf
 
 Q = [0.] * 7
 TAU = [.25] * 7
+GAINS = [1., .12, .2, .1, .2, .2, .2]
 
 
 class FeedbackTest(unittest.TestCase):
@@ -23,10 +24,10 @@ class FeedbackTest(unittest.TestCase):
         fake.start()
         self.addCleanup(fake.stop)
         self.name = "offline_" + uuid.uuid4().hex
-        self.bridge = nf.FeedbackBridge(self.name)
+        self.bridge = nf.FeedbackBridge(self.name, GAINS)
         self.addCleanup(self.bridge.close)
         self.peer = self.connect()
-        self.bridge.poll(Q, Q, True)
+        self.bridge.poll(Q, Q, True, True)
         self.assertEqual(self.peer.recv(16), b"OK")
 
     def connect(self):
@@ -36,10 +37,10 @@ class FeedbackTest(unittest.TestCase):
         peer.connect(nf.address(self.name))
         return peer
 
-    def tick(self, key=b"-", *, leader=Q, follower=Q, q=Q, tau=TAU, age=0, valid=True):
+    def tick(self, key=b"-", *, leader=Q, follower=Q, q=Q, tau=TAU, age=0, valid=True, in_limits=True):
         self.ns += nf.PERIOD_NS
         self.peer.sendall(nf.SAMPLE.pack(key, self.ns-age, *q, *tau))
-        result = self.bridge.poll(leader, follower, valid)
+        result = self.bridge.poll(leader, follower, valid, in_limits)
         self.status = self.peer.recv(16)
         return result
 
@@ -51,8 +52,57 @@ class FeedbackTest(unittest.TestCase):
         self.assertAlmostEqual(result[0], .02)
         for _ in range(51):
             result = self.tick()
-        self.assertEqual(result, (1., tuple(TAU)))
+        self.assertEqual(result, (1., (.125,)*7))
         self.assertEqual(self.status, b"B")
+
+    def test_b_returns_half_of_observed_peaks_without_double_scaling(self):
+        self.arm()
+        peaks = [9.76, -5.31, 3., -4.66, 1.09, -.25, 1.21]
+        for _ in range(60):
+            result = self.tick(tau=peaks)
+        for actual, expected in zip(result[1], peaks):
+            self.assertAlmostEqual(actual, .5*expected, places=5)
+        # A low-mode key must not change gain while B is active.
+        self.tick(b"l", tau=peaks)
+        self.assertEqual(self.status, b"B")
+
+    def test_half_caps_and_limited_rise_no_holding_after_release(self):
+        rise = nf.half_feedback([16.]*7, Q, .005)
+        for actual, cap in zip(rise, nf.HALF_LIMITS_NM):
+            self.assertAlmostEqual(actual, cap*.05)
+        self.assertEqual(nf.half_feedback(Q, rise, .005), tuple(Q))
+        reverse = nf.half_feedback([-16.]*7, rise, .005)
+        self.assertEqual(reverse, tuple(-x for x in rise))
+        self.arm()
+        for _ in range(60):
+            result = self.tick(tau=[16.]*7)
+        self.assertEqual(result[1], nf.HALF_LIMITS_NM)
+        self.assertEqual(self.status, b"CAP")
+        for _ in range(25):
+            self.tick(tau=Q)
+        self.assertEqual(self.status, b"B")
+
+    def test_limits_prevent_b_but_keep_previous_low_profile(self):
+        for _ in range(35):
+            self.tick(in_limits=False)
+        self.assertEqual(self.status, b"LIMIT")
+        self.assertIsNone(self.tick(b"b", in_limits=False))
+        self.tick(b"l", in_limits=False)
+        for _ in range(57):
+            result = self.tick(in_limits=False, tau=[2.]*7)
+        self.assertEqual(self.status, b"L")
+        for actual, gain in zip(result[1], GAINS):
+            self.assertAlmostEqual(actual, min(.35, gain*2.), places=6)
+
+    def test_crossing_limit_disarms_b_and_requires_new_key(self):
+        self.arm()
+        self.tick(in_limits=False)
+        self.assertEqual(self.status, b"BA")
+        self.assertFalse(self.bridge.active)
+        for _ in range(45):
+            result = self.tick()
+        self.assertIsNone(result)
+        self.assertEqual(self.status, b"READY")
 
     def test_explicit_switch_ramps_original_and_disconnect(self):
         self.assertIsNone(self.tick(b"b"))
@@ -66,14 +116,14 @@ class FeedbackTest(unittest.TestCase):
         self.peer.close()
         for _ in range(16):
             self.ns += nf.PERIOD_NS
-            self.bridge.poll(Q, Q, True)
+            self.bridge.poll(Q, Q, True, True)
         self.assertEqual(self.bridge.weight, 0.)
         self.assertFalse(self.bridge.active)
 
     def test_new_press_required_after_silence(self):
         self.arm()
         self.ns += nf.TIMEOUT_NS+1
-        self.bridge.poll(Q, Q, True)
+        self.bridge.poll(Q, Q, True, True)
         self.assertFalse(self.bridge.active)
         for _ in range(50):
             result = self.tick()
@@ -110,10 +160,10 @@ class FeedbackTest(unittest.TestCase):
         self.assertEqual(other.recv(16), b"")
         self.assertEqual(self.status, b"B")
         self.peer.sendall(b"A")
-        self.bridge.poll(Q, Q, True)
+        self.bridge.poll(Q, Q, True, True)
         self.assertEqual(self.peer.recv(16), b"BA")
         self.peer.sendall(b"bad")
-        self.bridge.poll(Q, Q, True)
+        self.bridge.poll(Q, Q, True, True)
         self.assertIsNone(self.bridge.peer)
         self.assertFalse(self.bridge.active)
 
@@ -126,8 +176,9 @@ class LeaderTest(unittest.TestCase):
             role="leader", teleop_ns="master_right", robot_ns="slave_right",
             follower_control_mode="mit_gravity", arm_joint_count=7,
             mit_enable_tor=True, mit_enable_gravity=True, gravity_mix_mode="additive",
-            mit_torque_feedback_sign=[-1.]*7, mit_torque_scale=[1., .12, .2, .1, .2, .2, .2],
+            mit_torque_feedback_sign=[-1.]*7, mit_torque_scale=GAINS,
             mit_max_torque_abs=[18.]*7,
+            arm_joint_lower_limits=[-1.]*7, arm_joint_upper_limits=[1.]*7,
         )
 
     def test_right_mit_only(self):
@@ -147,9 +198,9 @@ class LeaderTest(unittest.TestCase):
             return self.ctrl._leader_feedforward(self.leader, [3.]*7, [2.]*7, scale, blend)
         original = apply()
         self.assertEqual(original, [2.-g for g in self.leader.mit_torque_scale])
-        blend = (1., [2.]*7)
+        blend = (1., [0.4]*7)
         new = apply(blend)
-        self.assertEqual(new, [2.-min(nf.LIMIT_NM, 2*g) for g in self.leader.mit_torque_scale])
+        self.assertEqual(new, [1.6]*7)
         self.assertEqual(apply((1., Q)), [2.]*7)
         self.assertEqual(apply(blend, 0.), [2.]*7)
         self.assertAlmostEqual(apply((.5, blend[1]))[1], (new[1]+original[1])*.5)
@@ -162,8 +213,8 @@ class LeaderTest(unittest.TestCase):
         node = self.leader
         calls = []
         valid_inputs = []
-        def poll(leader, follower, valid):
-            valid_inputs.append(valid)
+        def poll(leader, follower, valid, in_limits):
+            valid_inputs.append((valid, in_limits))
             return (1., Q) if valid else None
         node._next_feedback = SimpleNamespace(poll=poll)
         node.agx_arm = SimpleNamespace(move_mit=lambda **kwargs: calls.append(kwargs))
@@ -187,7 +238,11 @@ class LeaderTest(unittest.TestCase):
         self.ctrl._leader_control_step(node)
         node._local_sample_received_at -= 1.
         self.ctrl._leader_control_step(node)
-        self.assertEqual(valid_inputs, [True, False])
+        self.assertEqual(valid_inputs, [(True, True), (False, True)])
         self.assertEqual([c["t_ff"] for c in calls[:7]], [2.]*7)
         self.assertEqual([c["t_ff"] for c in calls[7:]], [2.-g for g in node.mit_torque_scale])
         self.assertEqual([c["kp"] for c in calls], [4.]*14)
+        node._local_sample_received_at = time.monotonic()
+        node._follower_positions = [0., -1.01, 0., 1.01, 0., 0., 0.]
+        self.ctrl._leader_control_step(node)
+        self.assertEqual(valid_inputs[-1], (True, False))

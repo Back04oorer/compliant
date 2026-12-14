@@ -67,7 +67,7 @@ from piper_nero_teleop.gripper_haptic import (
     spring_align_result,
     spring_hold_result,
 )
-from piper_nero_teleop.next_feedback import FeedbackBridge, LIMIT_NM
+from piper_nero_teleop.next_feedback import FeedbackBridge
 from piper_nero_teleop.student_receipt import TIMED_ARM_GAP, TIMED_HOLD_PREFIX, TIMED_JS_PREFIX, TIMED_PROBE_PREFIX
 from piper_nero_teleop.student_receipt import COMMAND_PREFIX, JS_PREFIX, JS_PROBE_PREFIX, MIT_HOLD_PREFIX, PROBE_PREFIX, RECEIPT_TOPIC
 from piper_nero_teleop.gripper_width import (
@@ -232,7 +232,7 @@ class NeroCtrlNode(Node):
                 or self.gravity_mix_mode != "additive"):
             return None
         try:
-            return FeedbackBridge(interface)
+            return FeedbackBridge(interface, self.mit_torque_scale)
         except OSError as exc:
             self.get_logger().warn(f"NEXT panel unavailable, keeping original feedback: {exc}")
             return None
@@ -2304,11 +2304,10 @@ class NeroCtrlNode(Node):
                 feedback = torque_cmd * self.mit_torque_scale[index]
                 if next_blend is not None and self.mit_enable_tor and self.mit_enable_gravity:
                     # NEXT already subtracts predicted free-motion torque (including gravity).
-                    weight, residual = next_blend
-                    projected = (residual[index] * self.mit_torque_feedback_sign[index]
-                                 * self.mit_torque_scale[index])
-                    limited = _clamp(projected, -LIMIT_NM, LIMIT_NM) * feedback_scale
-                    feedback = (1. - weight) * feedback + weight * limited
+                    # Both NEXT presets already include their gains and feedback caps.
+                    weight, reflected = next_blend
+                    signed = reflected[index] * self.mit_torque_feedback_sign[index]
+                    feedback = (1. - weight) * feedback + weight * signed * feedback_scale
                 total = feedback + gravity
             torques.append(
                 _clamp(total, -self.mit_max_torque_abs[index], self.mit_max_torque_abs[index])
@@ -3426,7 +3425,10 @@ class NeroCtrlNode(Node):
             latest = min(follower_received_at, gravity_received_at, self._local_sample_received_at)
             valid = (feedback_scale == 1. and follower_fresh and gravity_fresh
                      and time.monotonic() - latest < .05)
-            next_blend = self._next_feedback.poll(leader_positions, follower_positions, valid)
+            in_limits = all(lo <= q <= hi for arm in (leader_positions, follower_positions)
+                            for q, lo, hi in zip(arm, self.arm_joint_lower_limits,
+                                                self.arm_joint_upper_limits))
+            next_blend = self._next_feedback.poll(leader_positions, follower_positions, valid, in_limits)
         if not gravity_fresh:
             gravity_efforts = [0.0] * self.arm_joint_count
         if not follower_fresh:

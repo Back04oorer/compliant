@@ -10,12 +10,17 @@ import time
 SAMPLE = struct.Struct("!cQ14f")
 PERIOD_NS = 10_000_000
 TIMEOUT_NS = 50_000_000
-LIMIT_NM = 0.35  # NEXT contribution after per-joint gain, excluding gravity
+LOW_LIMIT_NM = 0.35
+# Experiment caps on the reflected term only, above half the observed peaks.
+# These are not actuator ratings or limits on total applied torque.
+HALF_LIMITS_NM = (5., 3., 2., 2.5, .75, .5, .75)
+RISE_SEC = .1
 SETTLE_NS = 300_000_000
 
 
 def address(interface):
-    return f"\0nero.next.v1.{os.getuid()}.{interface}"
+    # An old panel must never arm the higher gain with its old B command.
+    return f"\0nero.next.v2.{os.getuid()}.{interface}"
 
 
 def same_user(peer):
@@ -27,10 +32,21 @@ def difference(a, b):
     return max(abs(x-y) for x, y in zip(a, b))
 
 
+def half_feedback(residual, previous, dt):
+    """Bound increases in magnitude, without holding torque after release."""
+    result = []
+    for value, old, cap in zip(residual, previous, HALF_LIMITS_NM):
+        start = abs(old) if old*value > 0 else 0.
+        bound = min(cap, start + cap*dt/RISE_SEC)
+        result.append(max(-bound, min(bound, .5*value)))
+    return tuple(result)
+
+
 class FeedbackBridge:
     """The leader owns the selection. Never re-arm after a gap or reconnect."""
 
-    def __init__(self, interface):
+    def __init__(self, interface, low_gains):
+        self.low_gains = tuple(low_gains)
         self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         try:
             self.listener.bind(address(interface))
@@ -43,6 +59,9 @@ class FeedbackBridge:
         self.last_poll = self.next_accept = 0
         self.weight = 0.
         self.residual = (0.,) * 7
+        self.output = (0.,) * 7
+        self.half = False
+        self.in_limits = False
         self._disarm()
 
     def _disarm(self):
@@ -84,7 +103,7 @@ class FeedbackBridge:
             return
         key, stamp, *values = SAMPLE.unpack(packet)
         q, residual = values[:7], values[7:]
-        if (not valid or key not in (b"-", b"a", b"b")
+        if (not valid or key not in (b"-", b"a", b"b", b"l")
                 or not 0 <= wall-stamp <= TIMEOUT_NS
                 or len(leader) != 7 or len(follower) != 7
                 or not all(math.isfinite(x) for x in (*values, *leader, *follower))
@@ -101,7 +120,9 @@ class FeedbackBridge:
         self.ready = now-self.since >= SETTLE_NS
         if key == b"a":
             self.active = False
-        elif key == b"b" and self.ready and self.weight == 0.:
+        elif (self.ready and self.weight == 0.
+              and (key == b"l" or (key == b"b" and self.in_limits))):
+            self.half = key == b"b"
             self.active = True
         # Freeze the outgoing estimate during fade-out. No old sample on re-arm.
         if self.active or self.weight == 0.:
@@ -113,17 +134,30 @@ class FeedbackBridge:
 
     def _status(self):
         if self.active:
-            return b"B" if self.weight >= 1. else b"AB"
+            if self.half and self.weight >= 1. and any(
+                abs(x)*.5 > cap for x, cap in zip(self.residual, HALF_LIMITS_NM)
+            ):
+                return b"CAP"
+            mode = b"B" if self.half else b"L"
+            return mode if self.weight >= 1. else b"A" + mode
         if self.weight > 0.:
             return b"BA"
         if not self.stamp:
             return b"WAIT"
+        if not self.in_limits:
+            return b"LIMIT" if self.ready else b"OUT"
         return b"READY" if self.ready else b"A"
 
-    def poll(self, leader, follower, valid):
+    def poll(self, leader, follower, valid, in_limits):
         now = time.monotonic_ns()
         dt = min(.01, (now-self.last_poll)*1e-9)
         self.last_poll = now
+        if self.in_limits != in_limits:
+            self.anchor = None
+            self.ready = False
+            self.in_limits = in_limits
+        if self.active and self.half and not in_limits:
+            self._disarm()
         if not valid:
             self._disarm()
             self.weight = 0.  # never bypass the original feedback and gravity gates
@@ -149,8 +183,14 @@ class FeedbackBridge:
             self._disconnect()
         if self.active:
             self.weight = min(1., self.weight + dt/.5)
+            if self.half:
+                self.output = half_feedback(self.residual, self.output, dt)
+            else:
+                self.output = tuple(max(-LOW_LIMIT_NM, min(LOW_LIMIT_NM, x*g))
+                                    for x, g in zip(self.residual, self.low_gains))
         else:
             self.weight = max(0., self.weight - dt/.15)
         if self.weight:
-            return self.weight, self.residual
+            return self.weight, self.output
+        self.output = (0.,) * 7
         return None
