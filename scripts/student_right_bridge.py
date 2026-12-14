@@ -30,13 +30,17 @@ NAMES = JOINT_NAMES + ["gripper"]
 GRAVITY_TOPIC = NS + "/joint_states_compensated"
 
 
-def validate(target, observed_at, feedback, *, recovery_origin=None, wrist_home=False, change_mode=False, timed=False):
+def validate(target, observed_at, feedback, *, recovery_origin=None, wrist_home=False, change_mode=False,
+             timed=False, direct_mit=False):
     now = time.monotonic()
     if not 0 <= now - observed_at <= .40:
         raise ValueError(f"指令观测时间戳超出范围（{(now-observed_at)*1000:.0f} ms，允许 0–400 ms）")
     if not 0 <= now - feedback.stamp <= .15:
         raise ValueError(f"CAN 反馈时间戳超出范围（{(now-feedback.stamp)*1000:.0f} ms，允许 0–150 ms）")
-    if not (feedback.ready or (change_mode and feedback.js_ready)) or max(map(abs, feedback.qd)) > (3. if timed else .55):
+    if direct_mit and (not timed or not feedback.ready or recovery_origin is not None or wrist_home):
+        raise ValueError("MIT 直发需要当前 MIT 反馈和策略通道")
+    if (not (feedback.ready or (change_mode and feedback.js_ready)) or not all(map(math.isfinite, feedback.qd))
+            or (not direct_mit and max(map(abs, feedback.qd)) > (3. if timed else .55))):
         raise ValueError("右从臂模式、使能状态或关节速度异常")
     if len(target) != 8 or not all(map(math.isfinite, target)):
         raise ValueError("无效的策略目标")
@@ -61,7 +65,7 @@ def validate(target, observed_at, feedback, *, recovery_origin=None, wrist_home=
                 echo = getattr(feedback, "j6_mit_target", None)
                 if echo is None or not abs(echo-cmd) <= WRIST_HOME_SPEED*.45 + MIT_POSITION_QUANTUM:
                     raise ValueError("J6 未取得相符的 CAN 发送回显，停止移动")
-        elif gap > (TIMED_ARM_GAP if timed else .024):
+        elif not direct_mit and gap > (TIMED_ARM_GAP if timed else .024):
             raise ValueError("关节目标偏离最新反馈")
     if not 0 <= target[7] <= .1 or abs(target[7]-feedback.width) > (TIMED_WIDTH_GAP if timed else .004):
         raise ValueError("夹爪目标偏离最新开度")
@@ -262,7 +266,8 @@ def connect_sender(node, interface, *, expected_mux=None, confirm_first=False, h
 
     def publish(target, observed_at, state, *, recovery_origin=None, wrist_home=False, mode=None):
         nonlocal receipt
-        timed = mode in ("timed_js", "timed_mit")
+        direct_mit = mode == "direct_mit"
+        timed = direct_mit or mode in ("timed_js", "timed_mit")
         if timed:
             if not timed_policy:
                 raise ValueError("50 Hz 策略需要已验证能力的 RUN 指令桥")
@@ -275,7 +280,7 @@ def connect_sender(node, interface, *, expected_mux=None, confirm_first=False, h
             raise ValueError("控制模式切换仅限已接入的回位或 Student 会话")
         check_route()
         validate(target, observed_at, state, recovery_origin=recovery_origin, wrist_home=wrist_home,
-                 change_mode=mode is not None, timed=timed)
+                 change_mode=mode is not None, timed=timed, direct_mit=direct_mit)
         if policy:
             check_limits(state.q)
             if time.monotonic()-observed_at > .15:
@@ -290,7 +295,10 @@ def connect_sender(node, interface, *, expected_mux=None, confirm_first=False, h
         msg.position = target
         if mode is not None:
             prefix = JS_PREFIX if mode == "js" else MIT_HOLD_PREFIX
-            if timed:
+            if direct_mit:
+                from piper_nero_teleop.student_receipt import DIRECT_MIT_PREFIX
+                prefix = DIRECT_MIT_PREFIX
+            elif timed:
                 prefix = TIMED_JS_PREFIX if mode == "js" else TIMED_HOLD_PREFIX
             msg.header.frame_id = prefix
             if receipt is not None:

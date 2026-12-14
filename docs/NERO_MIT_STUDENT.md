@@ -1,10 +1,12 @@
-# 右臂 MIT 抓取候选版
+# 右臂 MIT 抓取候选版 v3
+
+本文记录提交 `ede9969` 和 Legion 的独立 v3 目录。当前代码和新一轮结果见 [v4 直接跟踪 IK](NERO_MIT_STUDENT_V4.md)。复现下文 v3 结果需要该历史版本的代码及对应权重。
 
 2026-12-14。5090 从随机权重训练，Legion 独立安装并离线回放。**没有接管真机、切换在线基准或执行实物抓取**。初始摆位来自顶视 D435i 的黄框，任务为抓起 40 mm 黑色圆角方块、抬升 20 cm 并稳持 1 s。
 
 ## Legion 上的入口
 
-当前候选目录为 `/home/zeno/Brian/compliant/outputs/mit_student_121443_v3/`。使用该机现有的右臂配置、相机标定、网格、ROS 和视觉环境。独立启动脚本位于这个目录，原 TUI 菜单仍选原 JS 策略。不要直接将新权重放进旧策略目录。校验或预览都不会发送动作。预览会使用相机及只读 CAN 反馈。
+v3 候选目录为 `/home/zeno/Brian/compliant/outputs/mit_student_121443_v3/`。使用该机现有的右臂配置、相机标定、网格、ROS 和视觉环境。独立启动脚本位于这个目录，原 TUI 菜单仍选原 JS 策略。不要直接将新权重放进旧策略目录。校验或预览都不会发送动作。预览会使用相机及只读 CAN 反馈。
 
 ```bash
 cd /home/zeno/Brian/compliant/outputs/mit_student_121443_v3

@@ -34,7 +34,9 @@ class StudentGuard:
             pair = {contact.geom1, contact.geom2}
             if self.env.table in pair and self.env.box not in pair:
                 raise ValueError("预计机器人几何体接触桌面")
-        if max(map(abs, state.qd)) > (self.env.joint_speed if self.timed else .55):
+        if not np.isfinite(state.qd).all():
+            raise ValueError("关节速度反馈无效")
+        if not getattr(self, "mit", False) and max(map(abs, state.qd)) > (self.env.joint_speed if self.timed else .55):
             raise ValueError("关节速度过高")
 
     def check_segment(self, state, pose, target, area, anchor):

@@ -39,6 +39,7 @@ def test_deploy_uses_existing_follower(monkeypatch, tmp_path):
         "-p", "policy_topic:=/slave_right/vla_joint_cmd",
         "-r", "nero_ctrl_node:__ns:=/slave_right", "-p", "role:=follower",
         "-p", "follower_control_mode:=mit_gravity",
+        "-p", "follower_mit_enable_gravity:=true",
         *[arg for src, dst in _follower_remappings(teleop_ns="master_right", robot_ns="slave_right",
                                                   enable_cmd_mux=True)
           for arg in ("-r", f"nero_ctrl_node:{src}:={dst}")],
@@ -142,8 +143,8 @@ finally:
     def connect_sender(node, *args, **kwargs):
         nonlocal homing_node
         homing_node = node
-        if scenario in ("policy_js", "timed_js"):
-            kwargs.update(policy=True, homing=False, timed_policy=scenario == "timed_js")
+        if scenario in ("policy_js", "timed_js", "direct_mit"):
+            kwargs.update(policy=True, homing=False, timed_policy=scenario != "policy_js")
         return bridge.connect_sender(node, *args, **kwargs)
 
     homing_node = None
@@ -163,6 +164,25 @@ finally:
         if scenario == "homing_error":
             raise ValueError("simulated fault")
         state = read()
+        if scenario == "direct_mit":
+            # Leave the encoders at rest and vary the command by more than
+            # the former limits. Verify the V112 output on the virtual bus.
+            for angle in (.135, -.09):
+                state = read()
+                state.qd[0] = 3.5
+                with sink._state_lock:
+                    sink._current_joint_positions = state.q.copy()
+                    sink._latest_joint_stamp = time.time()
+                target = [angle, *state.q[1:], state.width]
+                send(target, state.stamp, state, mode="direct_mit")
+                assert mux.latest_policy is None and not sink._student_js_requested
+                assert sink._target_joint_positions == target[:7]
+                sink._follower_control_step()
+                frames = [monitor.recv(.2) for _ in range(7)]
+                assert [f.arbitration_id for f in frames] == list(range(0x15a, 0x161))
+                wire = [int.from_bytes(f.data[:2], "big") * 25 / 65535 - 12.5 for f in frames]
+                np.testing.assert_allclose(wire, target[:7], atol=25/65535, rtol=0)
+            return False
         if scenario in ("policy_js", "timed_js"):
             import json
             import struct
@@ -371,7 +391,8 @@ finally:
     monkeypatch.setattr(deploy, "prepare_start", home)
     try:
         for scenario in ("missing_probe_receipt", "cancel_before_M", "leader_active", "homing_error",
-                         "pause", "at_goal_cancel", "stale", "silent", "js_wire", "js_watchdog", "policy_js", "timed_js", "run"):
+                         "pause", "at_goal_cancel", "stale", "silent", "js_wire", "js_watchdog",
+                         "policy_js", "timed_js", "direct_mit", "run"):
             before_probe = sink._joint_command_received_at
             supervisor = rclpy.create_node("student_test_supervisor")
             # Stale/cached policy data must never become an arm command on switch.
@@ -395,7 +416,7 @@ finally:
                     with pytest.raises(ValueError, match="simulated fault"):
                         deploy.deploy(supervisor)
                 else:
-                    deploy.deploy(supervisor)
+                    deploy.deploy(supervisor, mit=scenario == "direct_mit")
             finally:
                 supervisor.destroy_node()
             assert mux.selected_source == "teleop"

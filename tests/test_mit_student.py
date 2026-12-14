@@ -83,14 +83,26 @@ def test_mit_no_js_no_advance_without_ack(runtime, monkeypatch):
         trial.tick(state, current, clock.now)
     tick(None)
     assert not targets
+    state.qd[0] = 3.5
     tick(pose)
     assert len(targets) == 1 and ctrl.progress is None
     tick(pose)
     assert ctrl.progress.stage == m.OPEN and trial.steps == 1
-    assert max(abs(trial.ref[:7]-env.start_joints)) <= .0040001
+    np.testing.assert_array_equal(trial.ref[:7], targets[-1]['ik_target'][:7])
     state.ready, state.js_ready = False, True
     with pytest.raises(ValueError, match='MIT'):
         tick(pose)
+
+
+def test_direct_ik_from_rest_and_while_tracking():
+    state = SimpleNamespace(q=np.zeros(7), width=.076)
+    ref = np.r_[state.q, state.width]
+    for angle in (.135, -.09):
+        desired = np.r_[np.full(7, angle), .09]
+        target = student_trial.mit_waypoint(desired, ref, state, .02)
+        np.testing.assert_array_equal(target[:7], desired[:7])
+        assert target[7] - ref[7] <= .00320001
+        ref = target
 
 
 @pytest.fixture
@@ -105,22 +117,58 @@ def bridge(monkeypatch):
     state = Feedback([0.]*7, [0.]*7, .076, 0., True, 1.)
     pub = Mock()
     session = student_policy_bridge.PolicyJS(lambda: state, pub, Mock(), Mock())
-    session.enter('mit_sysid_121443_v3')
+    session.enter('mit_sysid_121443_v4')
     return session, state, pub
 
 
 def test_bridge_mit_only_and_hold(bridge):
     session, state, pub = bridge
-    target = [.002]*7+[.078]
+    target = [.135]+[0.]*6+[.078]
     session.target(dict(target=target, image_time=1.))
     session.hold('S', keep_target=True)
-    assert [call.kwargs['mode'] for call in pub.call_args_list] == ['timed_mit']*3
+    assert [call.kwargs['mode'] for call in pub.call_args_list] == ['direct_mit']*3
     assert pub.call_args.args[0] == target
-    session.enter('mit_sysid_121443_v3')
+    session.enter('mit_sysid_121443_v4')
     state.ready, state.js_ready = False, True
     with pytest.raises(ValueError, match='模式'):
         session.target(dict(target=target, image_time=1.))
     assert pub.call_count == 4
+
+
+def test_direct_mit_sweep_keeps_wrist_clearance_and_sampling(bridge):
+    from student_start_pose import StartPath
+    path = StartPath(reserve_cube=False)
+    a, b, c = (path.goal.copy() for _ in range(3))
+    a[5:], b[5:], c[5:] = [.65, 1.4], [.8, 1.45], [.92, 1.5]
+    samples = path.sweep(a, b, .076)
+    assert path.sweep(a, b, .076, collision_only=True) == samples
+    for collision_only in (False, True):
+        with pytest.raises(ValueError, match='link5_0 / flange_link_0'):
+            path.sweep(b, c, .076, collision_only=collision_only)
+
+
+def test_direct_mit_only_skips_joint_gap_and_speed(bridge, monkeypatch):
+    pytest.importorskip('rclpy')
+    import student_right_bridge as sender
+    monkeypatch.setattr(sender, 'time', SimpleNamespace(monotonic=lambda: 1.))
+    _, state, _ = bridge
+    target = [.135]+[0.]*6+[.078]
+    def send(direct=True):
+        sender.validate(target, 1., state, change_mode=True, timed=True, direct_mit=direct)
+    send()
+    with pytest.raises(ValueError, match='偏离'):
+        send(False)
+    state.qd[0] = 3.5
+    send()
+    with pytest.raises(ValueError, match='速度'):
+        send(False)
+    state.qd[0] = np.nan
+    with pytest.raises(ValueError):
+        send()
+    state.qd[0] = 0.
+    target[7] = .1
+    with pytest.raises(ValueError, match='夹爪'):
+        send()
 
 
 def test_deploy_checks_running_gains_before_mux(bridge, monkeypatch):
@@ -131,11 +179,15 @@ def test_deploy_checks_running_gains_before_mux(bridge, monkeypatch):
     node.create_client.return_value.call_async.return_value = pending
     monkeypatch.setattr(student_deploy.rclpy, 'spin_until_future_complete', lambda *a, **k: None)
     values = ['mit_gravity', True, 200., 0., .1, 1., [8., 8., 8., 8., 6., 5., 3.],
-              [.8, .8, .8, .7, .5, .4, .3], [1.]*7]
+              [.8, .8, .8, .7, .5, .4, .3], [1.]*7, 'student_homing_mit_direct_']
     def check():
         pending.result.return_value.values = [Parameter('x', value=v).get_parameter_value() for v in values]
         student_deploy.check_mit_follower(node)
     check()
+    values[-1] = ''
+    with pytest.raises(ValueError, match='student_direct_mit_prefix'):
+        check()
+    values[-1] = 'student_homing_mit_direct_'
     values[6][0] = 7.
     with pytest.raises(ValueError, match='follower_mit_kp'):
         check()

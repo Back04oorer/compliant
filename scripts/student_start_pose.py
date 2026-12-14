@@ -69,6 +69,11 @@ class StartPath:
         if reserve_cube:
             self.add_obstacle("方块摆放区", [*box[:2], center[2]+size[2]/2+.03], [.20, .20, .06])
         self.request = coal.CollisionRequest()
+        # For long MIT sweeps we need a collision verdict, not a tight lower
+        # bound on the separation of already disjoint bounding volumes.
+        # Every point and pair still uses the original security_margin.
+        self.collision_only_request = coal.CollisionRequest()
+        self.collision_only_request.break_distance = .0001
         self.result = coal.CollisionResult()
 
     def add_obstacle(self, name, center, size):
@@ -78,7 +83,8 @@ class StartPath:
         self.shapes.append(coal.Box(*size))
         self.fixed.append(coal.Transform3s(np.eye(3), np.asarray(center)))
 
-    def check(self, joints, width, *, releasing_fingers=False):
+    def check(self, joints, width, *, releasing_fingers=False, collision_only=False):
+        request = self.collision_only_request if collision_only else self.request
         self.q[self.indices] = np.r_[joints, width, width/2, -width/2]
         pin.updateGeometryPlacements(self.model, self.data, self.geometry, self.placements, self.q)
         poses = [coal.Transform3s(x.rotation, x.translation) for x in self.placements.oMg] + self.fixed
@@ -86,21 +92,21 @@ class StartPath:
             # A closed empty gripper starts with its opposing finger faces touching.
             if releasing_fingers and width <= .002 and {i, j} == self.finger_geoms:
                 continue
-            self.request.security_margin = margin
+            request.security_margin = margin
             self.result.clear()
-            if coal.collide(self.shapes[i], poses[i], self.shapes[j], poses[j], self.request, self.result):
+            if coal.collide(self.shapes[i], poses[i], self.shapes[j], poses[j], request, self.result):
                 message = f"路径间隙不足：{self.names[i]} / {self.names[j]}"
                 if self.names[j] == "方块摆放区":
                     raise CubeZoneClearanceError(message)
                 raise ValueError(message)
 
-    def sweep(self, start, end, width, end_width=None, *, releasing_fingers=False):
+    def sweep(self, start, end, width, end_width=None, *, releasing_fingers=False, collision_only=False):
         end_width = width if end_width is None else end_width
         delta = end - start
         count = max(1, math.ceil(max(abs(delta))/PATH_SPACING), math.ceil(abs(end_width-width)/.002))
         for fraction in np.linspace(0., 1., count+1):
             self.check(start + fraction*delta, width + fraction*(end_width-width),
-                       releasing_fingers=releasing_fingers and end_width >= width)
+                       releasing_fingers=releasing_fingers and end_width >= width, collision_only=collision_only)
         return count+1
 
 

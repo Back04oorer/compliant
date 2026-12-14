@@ -60,11 +60,12 @@ def check_mit_follower(node):
     """Read, never tune, the running follower before taking over the mux."""
     from rcl_interfaces.srv import GetParameters
     from rclpy.parameter import parameter_value_to_python
+    from piper_nero_teleop.student_receipt import DIRECT_MIT_PREFIX
     expected = dict(follower_control_mode="mit_gravity", follower_mit_enable_gravity=True,
                     control_rate=200., max_joint_step=0., gripper_range=.1, gripper_val_multiple=1.,
                     follower_mit_kp=[8., 8., 8., 8., 6., 5., 3.],
                     follower_mit_kd=[.8, .8, .8, .7, .5, .4, .3],
-                    follower_gravity_torque_scale=[1.]*7)
+                    follower_gravity_torque_scale=[1.]*7, student_direct_mit_prefix=DIRECT_MIT_PREFIX)
     client = node.create_client(GetParameters, NS + "/nero_ctrl_node/get_parameters")
     try:
         if not client.wait_for_service(timeout_sec=2.):
@@ -108,7 +109,7 @@ def deploy(node, *, mit=False):
     preflight(interface, restore_gripper=True)
     if mit:
         check_mit_follower(node)
-        print("已核对 MIT 配置。回位沿用原流程，抓取使用 MIT 辨识版。", flush=True)
+        print("已核对 MIT 配置。回位沿用原流程，抓取直接使用 IK 关节目标，无起步渐变或关节步长限幅。", flush=True)
     original_mux = mux_identity(node, discovery_timeout=2.)
     probe_follower(node)
     selection = []

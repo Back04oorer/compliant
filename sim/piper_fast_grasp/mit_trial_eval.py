@@ -47,7 +47,7 @@ def run(case):
         if op == 'target':
             packet.update(kw)
             target = np.array(kw['target'])
-            if (np.max(abs(target[:7]-state.q)) > .060 or abs(target[7]-state.width) > .008
+            if (abs(target[7]-state.width) > .008
                     or abs(target[7]-p.target[7]) > .00320001 or not 0 <= target[7] <= .1):
                 raise ValueError("Command outside bridge limits")
             p.target = target

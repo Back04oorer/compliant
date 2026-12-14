@@ -14,7 +14,7 @@ from .mit_student import (D435_CUBE, FIT_SHA256, MAX_STEPS, PROFILE, URDF, MitSt
                           digest, load, network)
 from .open_first_eval import AuditEnv
 from .run_record import record_run, write_json, write_status
-from .student_trial import PERIOD, timed_waypoint
+from .student_trial import PERIOD, mit_waypoint
 from .sysid_grasp_eval import complete, summary
 from .timed_eval import timings
 
@@ -24,7 +24,7 @@ class Plant(AuditEnv):
     episode_steps = MAX_STEPS
 
     def _action_goal(self, action):
-        # The bounded message is the actual zero-order hold. No extrapolated q.
+        # Hold the acknowledged IK target without extrapolating q.
         self.reference.qpos[self.qa] = self.target[:7]
         return self.target[7]/2
 
@@ -84,10 +84,9 @@ def simulate(job):
         options.update(box_xy_yaw=case['layout'], bias_xy=case['bias_xy'])
     env.reset(seed=case['seed'], options=options)
     d = env.data
-    home, travel = env.q.copy(), 0.
     anchor = None
     samples, frames = [], []
-    gap = jaw_gap = speed = 0.
+    gap = step = jaw_gap = speed = 0.
     blocked = None
     while not env.done:
         state = SimpleNamespace(q=env.q, qd=d.qvel[env.dofs], width=float(np.clip(env.width, 0, .1)))
@@ -100,19 +99,19 @@ def simulate(job):
             anchor = pose.copy()
         try:
             action, desired, _ = controller.predict(state, pose)
-            travel = max(travel, max(abs(state.q-home)))
-            target = timed_waypoint(desired, env.target, state, PERIOD, env.steps*PERIOD, travel)
+            target = mit_waypoint(desired, env.target, state, PERIOD)
             if not collect:
                 controller.check_segment(state, pose, target, None, anchor)
             arm_error = float(max(abs(target[:7]-state.q)))
             width_error = float(abs(target[7]-state.width))
-            if (arm_error > .060 or width_error > .008 or not 0 <= target[7] <= .100
+            if (width_error > .008 or not 0 <= target[7] <= .100
                     or abs(target[7]-env.target[7]) > .00320001):
                 raise ValueError("Bridge limits")
         except ValueError as error:
             blocked = str(error)
             break
         speed = max(speed, float(max(abs(state.qd))))
+        step = max(step, float(max(abs(target[:7]-env.target[:7]))))
         gap, jaw_gap = max(gap, arm_error), max(jaw_gap, width_error)
         if collect:
             samples.append(controller.features)
@@ -126,7 +125,7 @@ def simulate(job):
                steps=env.steps, open_s=env.open_s, close_s=env.close_s,
                close_height_m=env.close_height, ordered=bool(env.ordered),
                grasp_s=env.first_grasp_s, table=env.table_touch, top_touch=env.top_touch,
-               peak_gap=gap, peak_jaw_gap=jaw_gap, peak_speed=speed, blocked=blocked,
+               peak_gap=gap, peak_step=step, peak_jaw_gap=jaw_gap, peak_speed=speed, blocked=blocked,
                first_20cm_s=info['first_20cm_s'], stationary_finish_s=info['stationary_finish_s'])
     if trace and frames:
         values = np.stack(frames)
@@ -144,6 +143,7 @@ def batch(pool, cases, checkpoint, output, name, *, collect=False, trace=False):
     report.update(under3=sum(complete(r) and r['stationary_finish_s'] <= 3 for r in rows),
                   blocked=sum(bool(r['blocked']) for r in rows),
                   peak_gap=max(r['peak_gap'] for r in rows),
+                  peak_step=max(r['peak_step'] for r in rows),
                   peak_jaw_gap=max(r['peak_jaw_gap'] for r in rows),
                   peak_speed=max(r['peak_speed'] for r in rows))
     print(name, report, flush=True)

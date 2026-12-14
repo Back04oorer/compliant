@@ -203,7 +203,7 @@ def bridge_setup(monkeypatch):
     def publish(target, stamp, fb, *, mode):
         messages.append((mode, list(target)))
         state.ready, state.js_ready = mode == "mit", mode == "js"
-    path = SimpleNamespace(sweep=lambda *args: None)
+    path = SimpleNamespace(sweep=lambda *args, **kw: None)
     policy = bridge.PolicyJS(lambda: state, publish, path, lambda *a, **k: None)
     return policy, state, now, messages
 

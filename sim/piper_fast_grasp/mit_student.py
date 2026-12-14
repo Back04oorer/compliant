@@ -12,7 +12,7 @@ from .env import VerticalLift20Env
 from .model import D435_CUBE, URDF
 from .student_guard import StudentGuard
 
-PROFILE = "mit_sysid_121443_v3"
+PROFILE = "mit_sysid_121443_v4"
 CHECKPOINT = Path(__file__).resolve().parents[2]/"outputs/pose_student"/PROFILE/"student.pt"
 FIT_SHA256 = "2efb0df2d593e1a4ae0e3a2dcd153e73159525c68af366ec91c1a5223385d0f3"
 MAX_STEPS = 450
@@ -109,7 +109,7 @@ def ik(env, q, width, action, stage):
         for _ in range(7):
             sub = jac[:, free]
             dq[free] = sub.T @ np.linalg.solve(sub @ sub.T + .0008*np.eye(6), delta-jac @ dq)
-            clipped = np.clip(dq, np.maximum(-.053, lo+.006-q), np.minimum(.053, hi-.006-q))
+            clipped = np.clip(dq, lo+.006-q, hi-.006-q)
             excess = np.abs(clipped-dq)
             if max(excess) < 1e-9:
                 break
@@ -121,7 +121,7 @@ def ik(env, q, width, action, stage):
         dq = jac.T @ np.linalg.solve(jac @ jac.T + .00035*np.eye(6), delta)
 
     def limit(diff):
-        return np.clip(q+np.clip(diff, -.053, .053), lo+.006, hi-.006)-q
+        return np.clip(q+diff, lo+.006, hi-.006)-q
 
     diff = limit(dq)
     height = r.site_xpos[env.tip, 2] - env.surface
@@ -130,7 +130,7 @@ def ik(env, q, width, action, stage):
     if height < .029 and action[2] < 0:
         # Use J2 for the last few mm. Distributing this small displacement over
         # J2–4 stalls against the measured breakaway friction. Keep the tool level.
-        diff[0] = np.clip(jac[:2, 0] @ delta[:2] / (jac[:2, 0] @ jac[:2, 0]), -.02, .02)
+        diff[0] = jac[:2, 0] @ delta[:2] / (jac[:2, 0] @ jac[:2, 0])
         diff[1] = max(.01968-height, delta[2])/jac[2, 1]
         diff[2:4] = 0.
         if abs(np.linalg.det(jac[3:, 4:])) < .01:
@@ -161,7 +161,6 @@ class MitStudent(StudentGuard):
     def __init__(self, actor, env=None):
         self.actor = actor
         self.env = env if env is not None else VerticalLift20Env(scene=D435_CUBE)
-        self.env.joint_speed = 3.
         self.progress = None
 
     def predict(self, state, pose, *, previous_opening=None):

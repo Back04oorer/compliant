@@ -10,6 +10,7 @@ from pyAgxArm import AgxArmFactory, NeroFW, create_agx_arm_config
 try:
     import rclpy
     from builtin_interfaces.msg import Time
+    from rcl_interfaces.msg import ParameterDescriptor
     from rclpy.node import Node
     from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
     from sensor_msgs.msg import JointState
@@ -19,6 +20,7 @@ try:
 except ModuleNotFoundError as exc:
     if exc.name not in {
         "rclpy",
+        "rcl_interfaces",
         "builtin_interfaces",
         "sensor_msgs",
         "std_msgs",
@@ -67,7 +69,7 @@ from piper_nero_teleop.gripper_haptic import (
     spring_align_result,
     spring_hold_result,
 )
-from piper_nero_teleop.student_receipt import TIMED_ARM_GAP, TIMED_HOLD_PREFIX, TIMED_JS_PREFIX, TIMED_PROBE_PREFIX
+from piper_nero_teleop.student_receipt import DIRECT_MIT_PREFIX, TIMED_ARM_GAP, TIMED_HOLD_PREFIX, TIMED_JS_PREFIX, TIMED_PROBE_PREFIX
 from piper_nero_teleop.student_receipt import COMMAND_PREFIX, JS_PREFIX, JS_PROBE_PREFIX, MIT_HOLD_PREFIX, PROBE_PREFIX, RECEIPT_TOPIC
 from piper_nero_teleop.gripper_width import (
     follower_to_master_opening,
@@ -221,6 +223,9 @@ class NeroCtrlNode(Node):
         self._control_thread.start()
 
     def _declare_parameters(self):
+        # The deployment process checks the running receiver before homing.
+        self.declare_parameter("student_direct_mit_prefix", DIRECT_MIT_PREFIX,
+                               descriptor=ParameterDescriptor(read_only=True), ignore_override=True)
         self.declare_parameter("role", "leader")
         self.declare_parameter("can_port", "can0")
         self.declare_parameter("teleop_ns", "master_right")
@@ -1998,6 +2003,7 @@ class NeroCtrlNode(Node):
                 self.student_receipt_pub.publish(msg)
             return
         timed = msg.header.frame_id.startswith((TIMED_JS_PREFIX, TIMED_HOLD_PREFIX))
+        direct_mit = msg.header.frame_id.startswith(DIRECT_MIT_PREFIX)
         js = msg.header.frame_id.startswith(JS_PREFIX)
         if js or msg.header.frame_id.startswith(MIT_HOLD_PREFIX):
             stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
@@ -2007,8 +2013,10 @@ class NeroCtrlNode(Node):
                     or len(msg.position) != 8 or not all(map(math.isfinite, msg.position))):
                 return
             with self._state_lock:
-                if (not -.02 <= time.time()-self._latest_joint_stamp <= .15
-                        or max(abs(q-p) for q, p in zip(self._current_joint_positions, msg.position)) > (TIMED_ARM_GAP if timed else .024)):
+                if not -.02 <= time.time()-self._latest_joint_stamp <= .15:
+                    return
+                if not direct_mit and max(abs(q-p) for q, p in zip(
+                        self._current_joint_positions, msg.position)) > (TIMED_ARM_GAP if timed else .024):
                     return
         positions = []
         for joint_name in self.arm_joint_names:

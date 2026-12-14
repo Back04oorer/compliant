@@ -14,7 +14,21 @@ STATIONARY_LEAD = .004  # rad of position error while starting from rest.
 JAW_TRACKING_LEAD = .006  # Leave 2 mm before the independent ROS bridge rejects a target.
 
 
+def jaw_waypoint(desired, previous, measured, dt):
+    # Let the fingers catch up under load without forcing a reversal.
+    delta = np.clip(desired-previous, -.16*dt, .16*dt)
+    lower = min(0., measured-JAW_TRACKING_LEAD-previous)
+    upper = max(0., measured+JAW_TRACKING_LEAD-previous)
+    return previous+np.clip(delta, lower, upper)
+
+
+def mit_waypoint(desired, ref, state, dt):
+    """The same absolute seven-axis IK target goes to MuJoCo and the MIT follower."""
+    return np.r_[desired[:7], jaw_waypoint(desired[7], ref[7], state.width, dt)]
+
+
 def timed_waypoint(desired, ref, state, dt, elapsed, travel):
+    """Legacy JS controller, including its original startup ramp."""
     # Bound the change from the last acknowledged waypoint, including on resume.
     phase = min(1., (elapsed+dt)/STARTUP_SECONDS)
     gain = phase*phase*(3.-2.*phase)
@@ -29,13 +43,7 @@ def timed_waypoint(desired, ref, state, dt, elapsed, travel):
     scale = min(1., budget/max(np.max(np.abs(joint_delta)), 1e-12))
     joints = ref[:7]+scale*joint_delta
 
-    # Let the fingers catch up under load. Never request a reversal solely
-    # to regain the margin, and keep the bridge's independent hard check.
-    jaw_budget = .16*dt*gain
-    delta = np.clip(desired[7]-ref[7], -jaw_budget, jaw_budget)
-    lower = min(0., state.width-JAW_TRACKING_LEAD-ref[7])
-    upper = max(0., state.width+JAW_TRACKING_LEAD-ref[7])
-    return np.r_[joints, ref[7]+np.clip(delta, lower, upper)]
+    return np.r_[joints, jaw_waypoint(desired[7], ref[7], state.width, dt*gain)]
 
 
 def step_arrival_errors(state, desired, target, q_start):
@@ -201,7 +209,7 @@ class StudentTrial:
         confirmed = state.ready if self.mit else state.js_ready
         if not confirmed or now-self.last > .15:
             raise ValueError(f"策略周期或 {self.motion} 模式中断")
-        if max(map(abs, state.qd)) > (self.ctrl.env.joint_speed if self.timed else .55):
+        if not self.mit and max(map(abs, state.qd)) > (self.ctrl.env.joint_speed if self.timed else .55):
             raise ValueError("关节速度过高")
         if pose_late or (self.skipped_stamp is not None and stamp <= self.skipped_stamp):
             self.wait_for_pose(stamp)
@@ -248,7 +256,10 @@ class StudentTrial:
         dt = min(now-self.last, PERIOD)
         if dt <= 0:
             return
-        if self.timed:
+        if self.mit:
+            target = mit_waypoint(desired, self.ref, state, dt)
+            velocity = (target-self.ref)/dt
+        elif self.timed:
             travel = max(self.start_travel, np.max(np.abs(state.q-self.start_q)))
             target = timed_waypoint(desired, self.ref, state, dt, self.ramp_elapsed, travel)
             velocity = (target-self.ref)/dt
@@ -265,7 +276,7 @@ class StudentTrial:
             return
         if self.mit:
             self.ctrl.accept()
-        if self.timed:
+        if self.timed and not self.mit:
             self.start_travel = travel
             self.ramp_elapsed = min(STARTUP_SECONDS, self.ramp_elapsed+dt)
         self.last_feedback = feedback_stamp

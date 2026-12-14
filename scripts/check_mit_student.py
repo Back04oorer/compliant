@@ -4,6 +4,8 @@ from contextlib import redirect_stderr
 from io import StringIO
 import json
 from pathlib import Path
+import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -19,7 +21,7 @@ def check_inference(data, clock):
 
     def rpc(op, **kw):
         if op == 'start':
-            assert kw['profile'] == 'mit_sysid_121443_v3'
+            assert kw['profile'] == 'mit_sysid_121443_v4'
             return [*state.q, state.width]
         if op == 'target':
             index = len(sent)
@@ -49,18 +51,35 @@ def check_inference(data, clock):
 
 
 def check_bridge(data, clock):
+    from piper_nero_teleop.nero_ctrl_node import NeroCtrlNode
+    from piper_nero_teleop.student_receipt import DIRECT_MIT_PREFIX
+    from sensor_msgs.msg import JointState
     import student_policy_bridge as bridge
     import student_right_bridge
     from student_feedback import Feedback
     from student_start_pose import StartPath
 
     state = Feedback([], [], 0., 0., True, clock.now)
-    modes = []
+    receipts = []
+    receiver = SimpleNamespace(
+        student_receipt_pub=SimpleNamespace(publish=receipts.append),
+        follower_control_mode='mit_gravity', _check_can_control=lambda: True,
+        arm_joint_names=student_right_bridge.JOINT_NAMES, gripper_follow_force_default=1.5,
+        _state_lock=threading.Lock(), _command_lock=threading.Lock())
 
     def publish(target, stamp, fb, *, mode):
-        assert mode == 'timed_mit'
-        student_right_bridge.validate(target, stamp, fb, change_mode=True, timed=True)
-        modes.append(mode)
+        assert mode == 'direct_mit'
+        student_right_bridge.validate(target, stamp, fb, change_mode=True, timed=True, direct_mit=True)
+        msg = JointState()
+        msg.name = student_right_bridge.NAMES
+        msg.position = list(map(float, target))
+        msg.header.frame_id = DIRECT_MIT_PREFIX + str(len(receipts))
+        msg.header.stamp.sec, msg.header.stamp.nanosec = divmod(time.time_ns(), 10**9)
+        receiver._latest_joint_stamp = time.time()
+        receiver._current_joint_positions = fb.q
+        NeroCtrlNode._joint_command_callback(receiver, msg)
+        assert receipts and receipts[-1] is msg and not receiver._student_js_requested
+        assert [*receiver._target_joint_positions, receiver._target_gripper_opening] == list(target)
 
     policy = bridge.PolicyJS(lambda: state, publish, StartPath(reserve_cube=False), lambda *a, **k: None)
     with patch.object(bridge, 'time', clock), patch.object(student_right_bridge, 'time', clock):
@@ -69,14 +88,14 @@ def check_bridge(data, clock):
             state.width = float(np.clip(qpos[-2]-qpos[-1], 0., .1))
             state.qd = data['qd'][index].tolist()
             if index == 0:
-                policy.enter('mit_sysid_121443_v3')
+                policy.enter('mit_sysid_121443_v4')
             clock.now += .020
             state.stamp = clock.now
             policy.target(dict(target=target, image_time=clock.now))
         with redirect_stderr(StringIO()):
             policy.hold('offline', keep_target=True)
-    assert len(modes) == len(data['target'])+2
-    return dict(accepted=len(modes)-2, status='MIT')
+    assert len(receipts) == len(data['target'])+2
+    return dict(accepted=len(receipts)-2, status='MIT')
 
 
 def main():

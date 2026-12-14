@@ -64,11 +64,11 @@ class PolicyJS:
         check_limits(state.q)
         if not state.ready or max(map(abs, state.qd)) > .1:
             raise ValueError("需要静止的 MIT 保持反馈")
-        if profile not in (None, "under2s_spatial_03", "open_first_followup", "mit_sysid_121443_v3"):
+        if profile not in (None, "under2s_spatial_03", "open_first_followup", "mit_sysid_121443_v4"):
             raise ValueError("未知 Student 控制配置")
         self.timed = profile is not None
-        self.mit = profile == "mit_sysid_121443_v3"
-        self.mode = "timed_mit" if self.mit else ("timed_js" if self.timed else "js")
+        self.mit = profile == "mit_sysid_121443_v4"
+        self.mode = "direct_mit" if self.mit else ("timed_js" if self.timed else "js")
         seed = [*state.q, state.width]
         if self.timed and self.paused_target is not None:
             # Still require the previous hold to be within tracking bounds.
@@ -101,7 +101,8 @@ class PolicyJS:
             else:
                 target = [*state.q, state.width]
             sent_at = time.monotonic()
-            self.publish(target, state.stamp, state, mode="timed_mit" if self.timed else "mit")
+            hold_mode = "direct_mit" if self.mit else ("timed_mit" if self.timed else "mit")
+            self.publish(target, state.stamp, state, mode=hold_mode)
             held = self.wait_mode(False, sent_at)
             self.paused_target = target.copy() if self.timed and keep_target else None
             self.active = False
@@ -115,18 +116,23 @@ class PolicyJS:
 
     def check_segment(self, state, target):
         target = np.asarray(target, dtype=float)
-        arm_gap = TIMED_ARM_GAP if self.timed else .0125
         jaw_gap = TIMED_WIDTH_GAP if self.timed else .0025
         if target.shape != (8,) or not np.isfinite(target).all():
             raise ValueError("策略目标必须包含八个有限数值")
-        errors = np.abs(target[:7]-state.q)
-        axis = int(np.argmax(errors))
         jaw_error = abs(target[7]-state.width)
-        if errors[axis] > arm_gap or jaw_error > jaw_gap:
-            raise ValueError(f"策略目标超出最新反馈的小步范围：J{axis+1} 差 {errors[axis]:.4f} rad"
-                             f"（上限 {arm_gap:.4f}），夹爪差 {jaw_error*1000:.2f} mm"
+        if jaw_error > jaw_gap:
+            raise ValueError(f"策略目标超出最新反馈的小步范围，夹爪差 {jaw_error*1000:.2f} mm"
                              f"（上限 {jaw_gap*1000:.2f}）")
-        self.path.sweep(np.array(state.q), target[:7], state.width, target[7])
+        if self.mit:
+            check_limits(target[:7], "MIT 指令目标")
+        else:
+            arm_gap = TIMED_ARM_GAP if self.timed else .0125
+            errors = np.abs(target[:7]-state.q)
+            axis = int(np.argmax(errors))
+            if errors[axis] > arm_gap:
+                raise ValueError(f"策略目标超出最新反馈的小步范围：J{axis+1} 差 {errors[axis]:.4f} rad"
+                                 f"（上限 {arm_gap:.4f}）")
+        self.path.sweep(np.array(state.q), target[:7], state.width, target[7], collision_only=self.mit)
 
     def target(self, request):
         state = self.read()
@@ -140,8 +146,6 @@ class PolicyJS:
         except ValueError as exc:
             self.record("target_rejected", reason=str(exc), feedback=asdict(state), **request)
             raise
-        if self.mit and max(abs(a-b) for a, b in zip(target[:7], self.last_command[0])) > .05500001:
-            raise ValueError("MIT 关节目标超过训练单周期的 0.055 rad")
         if self.timed and abs(target[7]-self.last_command[0][7]) > .00320001:
             raise ValueError("夹爪目标超过训练单周期的 3.2 mm")
         sent_at = time.monotonic()
