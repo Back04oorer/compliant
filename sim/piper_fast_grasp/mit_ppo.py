@@ -14,8 +14,8 @@ import numpy as np
 import torch
 from torch import nn
 
-from .mit_student import (D435_CUBE, DEFAULT_HZ, FEATURES, FIT_SHA256, PROFILE, TRIAL_SECONDS, URDF, MitStudent,
-                          digest, load, network)
+from .mit_student import (DEFAULT_SCENE, MIT_SCENES, DEFAULT_HZ, FEATURES, FIT_SHA256, PROFILE,
+                          TRIAL_SECONDS, URDF, MitStudent, digest, load, network)
 from .run_record import record_run, write_json, write_status
 from .student_trial import mit_waypoint
 from .train_mit_student import Plant, physical_weights
@@ -29,8 +29,8 @@ LAMBDA = .95
 
 class Sampler(Plant):
     """Call the same MuJoCo library from C for the inner contact loop."""
-    def __init__(self, path, control_hz=DEFAULT_HZ):
-        super().__init__(control_hz)
+    def __init__(self, path, control_hz=DEFAULT_HZ, scene_name=DEFAULT_SCENE):
+        super().__init__(control_hz, scene_name)
         lib = ctypes.CDLL(str(path.resolve()))
         if not hasattr(lib, 'advance_ticks'):
             raise ValueError('Rebuild the sampling library from mit_ppo_step.c for variable control rates')
@@ -74,11 +74,19 @@ class Sampler(Plant):
         return self._observe(), 0., self.done, False, dict(lost=lost, height_m=p[2]-self.start_z)
 
 
-def initialize(gripper, fit, library=None, control_hz=DEFAULT_HZ):
+def initialize(gripper, fit, library=None, control_hz=DEFAULT_HZ, scene_name=DEFAULT_SCENE,
+               pad_reward=False):
     global env
     Plant.gripper_config = gripper
-    env = Sampler(library, control_hz) if library else Plant(control_hz)
+    env = Sampler(library, control_hz, scene_name) if library else Plant(control_hz, scene_name)
     env.apply_arm_fit(fit)
+    env.pad_reward = pad_reward
+
+
+def pad_score(offset, axes):
+    """Prefer centering on the flat pad, leaving the cube below the wider finger base."""
+    x, _, z = offset @ axes
+    return math.exp(-.5*((x/.008)**2 + ((z-.014)/.004)**2))
 
 
 def potential(e):
@@ -124,7 +132,7 @@ def reward(before, after, elapsed, success, failed, time_scale=1.):
 def path_cost(tips, pose):
     """Smooth cost near a rejected segment. Does not change the IK or jaw target."""
     cost = 0.
-    # During sampling interpolate the segment cheaply. Validation uses full FK.
+    # Cost only. Validation checks the measured and predicted endpoints.
     for t in (0., .5, 1.):
         x, y, z = tips[0] + t*(tips[1]-tips[0]) - pose[:3]
         clearance = max(z-.035, .025-math.hypot(x, y))
@@ -195,6 +203,12 @@ def episode(job):
             r -= time_scale*.004*float(actor.action[:4] @ actor.action[:4])
             if e.grip_duration > 0:
                 r += time_scale*.12*min(1., max(0., info['height_m']/.2))
+                if e.pad_reward:
+                    # This shapes the return only. Success still requires the
+                    # original inner-face contact and unsupported hold tests.
+                    offset = e.data.xpos[e.box_body] - e.data.site_xpos[e.tip]
+                    score = pad_score(offset, e.data.site_xmat[e.tip].reshape(3, 3))
+                    r += time_scale*(.6*score-.3)
             if weight:
                 drift = np.linalg.norm(e.data.xpos[e.box_body, :2]-e.initial_box_xy_yaw[:2])
                 r -= time_scale*weight*(.85*path_cost(tips, pose) + .08*(drift/.025)**2)
@@ -275,17 +289,20 @@ def save(path, payload):
     tmp.replace(path)
 
 
-def export(actor, steps, control_hz=DEFAULT_HZ):
-    return dict(profile=PROFILE, fit_sha256=FIT_SHA256, scene=digest(D435_CUBE), urdf=digest(URDF),
+def export(actor, steps, control_hz=DEFAULT_HZ, scene_name=DEFAULT_SCENE):
+    return dict(profile=PROFILE, fit_sha256=FIT_SHA256, scene=digest(MIT_SCENES[scene_name]),
+                scene_name=scene_name, urdf=digest(URDF), gravity_compensated=True,
                 algorithm='PPO', steps=steps, control_hz=control_hz,
                 actor=physical_weights(actor, torch.tensor(UNITS)))
 
 
-def ppo_actor(path):
+def ppo_actor(path, scene_name=None):
     """Reopen only an exported PPO from this dynamics profile in Gaussian units."""
     if torch.load(path, map_location='cpu', weights_only=True).get('algorithm') != 'PPO':
         raise ValueError('Expected an MIT PPO checkpoint')
     actor = load(path).train()
+    if scene_name is not None and scene_name != actor.scene_name:
+        raise ValueError('PPO checkpoint belongs to another scene')
     with torch.no_grad():
         actor[-1].weight.div_(torch.tensor(UNITS)[:, None])
         actor[-1].bias.div_(torch.tensor(UNITS))
@@ -296,7 +313,7 @@ def train(pool, cfg, out):
     torch.manual_seed(cfg['seed'])
     precision = cfg['refine_ppo'] is not None
     if precision:
-        actor = ppo_actor(cfg['refine_ppo'])
+        actor = ppo_actor(cfg['refine_ppo'], cfg['scene'])
     else:
         actor = network()
         nn.init.orthogonal_(actor[-1].weight, gain=.02)
@@ -307,7 +324,7 @@ def train(pool, cfg, out):
     vopt = torch.optim.Adam(critic.parameters(), lr=.002)
     steps = iteration = 0
     best = None
-    save(out/'initial.pt', export(actor, 0, cfg['control_hz']))
+    save(out/'initial.pt', export(actor, 0, cfg['control_hz'], cfg['scene']))
     start = monotonic()
     while steps < cfg['steps']:
         fraction = steps/cfg['steps']
@@ -348,12 +365,12 @@ def train(pool, cfg, out):
                 f.write(json.dumps(val)+'\n')
             if best is None or selection > best:
                 best = selection
-                save(out/'student.pt', export(actor, steps, cfg['control_hz']))
+                save(out/'student.pt', export(actor, steps, cfg['control_hz'], cfg['scene']))
                 write_json(out/'selection.json', val)
             save(out/'latest.pt', dict(actor=actor.state_dict(), critic=critic.state_dict(),
                                        optimizer=opt.state_dict(), value_optimizer=vopt.state_dict(),
                                        steps=steps, iteration=iteration, control_hz=cfg['control_hz'],
-                                       rng=torch.get_rng_state()))
+                                       scene_name=cfg['scene'], scene=cfg['scene_sha256'], rng=torch.get_rng_state()))
     write_status(out, 'trained', steps, iteration=iteration, sha256=digest(out/'student.pt'))
 
 
@@ -362,11 +379,13 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--library', type=Path)
     parser.add_argument('--refine-ppo', type=Path, help='Optional second phase from this run’s PPO export')
+    parser.add_argument('--pad-reward', action='store_true', help='Shape the grasp offset on the 40 mm cube')
     parser.add_argument('--fit', type=Path, default=Path('outputs/mit_sysid/next_20261214_121443/fit.json'))
     parser.add_argument('--gripper', type=Path, default=Path('outputs/mit_sysid/grasp_open_first_121443/legion/student_right_gripper.json'))
     parser.add_argument('--workers', type=int, default=12)
     parser.add_argument('--episodes', type=int, default=24)
     parser.add_argument('--control-hz', type=int, choices=(50, 100), default=DEFAULT_HZ)
+    parser.add_argument('--scene', choices=MIT_SCENES, default=DEFAULT_SCENE)
     parser.add_argument('--horizon', type=int, help='Steps per episode, defaults to 2.88 seconds')
     parser.add_argument('--epochs', type=int, default=5)
     parser.add_argument('--lr', type=float, default=.00055)
@@ -385,6 +404,7 @@ def main():
         parser.error('Incompatible dynamics')
     torch.set_num_threads(1)
     cfg = dict(vars(args), algorithm='PPO', initialization='PPO' if args.refine_ppo else 'random',
+               gravity_compensated=True, scene_sha256=digest(MIT_SCENES[args.scene]), urdf=digest(URDF),
                parent_sha256=digest(args.refine_ppo) if args.refine_ppo else None,
                gamma=GAMMA**(DEFAULT_HZ/args.control_hz), gae_lambda=LAMBDA**(DEFAULT_HZ/args.control_hz),
                profile=PROFILE, fit_sha256=FIT_SHA256, gripper_sha256=digest(args.gripper),
@@ -397,7 +417,7 @@ def main():
         write_json(args.output/'config.json', cfg)
         with ProcessPoolExecutor(args.workers, initializer=initialize, mp_context=mp.get_context('fork'),
                                  initargs=(args.gripper, json.loads(args.fit.read_text())['parameters'],
-                                           args.library, args.control_hz)) as pool:
+                                           args.library, args.control_hz, args.scene, args.pad_reward)) as pool:
             train(pool, cfg, args.output)
 
 

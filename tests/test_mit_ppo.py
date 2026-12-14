@@ -28,6 +28,13 @@ def test_reward_times_success_and_rejects_failure(ppo):
     assert ppo.reward(0, 1, 1., False, False) > ppo.reward(0, 0, 1., False, False)
 
 
+def test_pad_score_uses_the_finger_frame(ppo):
+    axes = np.array([[0., 1., 0.], [1., 0., 0.], [0., 0., -1.]])
+    assert ppo.pad_score(np.array([0., 0., -.014]), axes) == 1.
+    assert ppo.pad_score(np.array([0., .012, -.014]), axes) < .5
+    assert ppo.pad_score(np.array([0., 0., -.006]), axes) < .5
+
+
 def test_path_cost_penalizes_a_low_offset_segment_without_changing_it(ppo):
     pose = np.array([0., 0., .02])
     tips = np.array([[.06, 0., .12], [.04, 0., .025]])
@@ -55,10 +62,72 @@ def test_ppo_export_matches_sampler_and_mit_runtime(ppo, tmp_path):
     legacy = ppo.export(actor, 17)
     legacy.pop('algorithm')
     legacy.pop('control_hz')
+    legacy.pop('scene_name')
+    legacy.pop('gravity_compensated')
     ppo.save(path, legacy)
-    assert load(path).control_hz == 50
+    restored = load(path)
+    assert restored.control_hz == 50 and restored.scene_name == ppo.DEFAULT_SCENE
     with pytest.raises(ValueError, match='PPO checkpoint'):
         ppo.ppo_actor(path)
+
+
+def test_topcam_checkpoint_selects_geometry_and_rejects_other_scene(ppo, tmp_path, monkeypatch):
+    from sim.piper_fast_grasp import mit_student as mit
+    from sim.piper_fast_grasp.train_mit_student import audit_groups
+
+    path = tmp_path/'student.pt'
+    saved = ppo.export(ppo.network(), 0, 100, mit.TOPCAM_SCENE)
+    ppo.save(path, saved)
+    actor = mit.load(path)
+    ctrl = mit.MitStudent(actor)
+    assert (ctrl.scene_name, ctrl.control_hz) == (mit.TOPCAM_SCENE, 100)
+    np.testing.assert_allclose(ctrl.env.layout_center, [-.440, -.018])
+    assert ctrl.env.surface == pytest.approx(.002)
+    groups = audit_groups(actor.scene_name, tmp_path)
+    assert [group[0]['seed'] for _, group in groups] == [214000, 215000]
+    with pytest.raises(ValueError, match='another scene'):
+        ppo.ppo_actor(path, ppo.DEFAULT_SCENE)
+    gripper = tmp_path/'gripper.json'
+    gripper.write_text('{"simulated_amplitude": 10}')
+    monkeypatch.setattr(ppo.Plant, 'gripper_config', gripper)
+    with pytest.raises(ValueError, match='场景'):
+        mit.MitStudent(actor, ppo.Plant(100))
+    ppo.save(path, dict(saved, gravity_compensated=False))
+    with pytest.raises(ValueError, match='重力补偿'):
+        mit.load(path)
+    saved['scene_name'] = ppo.DEFAULT_SCENE
+    ppo.save(path, saved)
+    with pytest.raises(ValueError, match='场景'):
+        mit.load(path)
+
+
+def test_topcam_mit_gravity_and_descent(ppo, tmp_path, monkeypatch):
+    from sim.piper_fast_grasp import mit_student as mit
+    from types import SimpleNamespace
+    import torch
+
+    gripper = tmp_path/'gripper.json'
+    gripper.write_text('{"simulated_amplitude": 10}')
+    monkeypatch.setattr(ppo.Plant, 'gripper_config', gripper)
+    env = ppo.Plant(100, mit.TOPCAM_SCENE)
+    env.reset(seed=7, options={'layout_scale': 0.})
+    model, data = env.model, env.data
+    assert model.body_gravcomp[env.box_body] == 0.
+    assert model.body_mass[env.box_body] == pytest.approx(.055)
+    assert np.all(model.body_gravcomp[model.dof_bodyid[env.dofs]] == 1.)
+    np.testing.assert_allclose(data.qfrc_gravcomp[env.dofs], data.qfrc_bias[env.dofs], atol=1e-6)
+    ctrl = mit.MitStudent(lambda _: torch.tensor([0., 0., -.025, 0., .52]), env)
+    pose = np.r_[env.layout_center, .022, 1., 0., 0., 0.]
+    for _ in range(48):
+        state = SimpleNamespace(q=env.q, width=env.width)
+        action, desired, tips = ctrl.predict(state, pose)
+        np.testing.assert_array_equal(ctrl.features[-2:], np.zeros(2))
+        env.target = desired
+        ctrl.accept()
+        env.step(action)
+        np.testing.assert_array_equal(data.ctrl[env.arm], desired[:7])
+    assert tips[0, 2]-env.surface < .08
+    assert not env.table_touch
 
 
 def test_ppo_uses_only_own_exploration(ppo, tmp_path, monkeypatch):
@@ -106,12 +175,13 @@ def test_control_clock_and_camera(ppo, tmp_path, monkeypatch, hz):
 
 
 @pytest.mark.skipif('MIT_PPO_STEP' not in os.environ, reason='optional native sampling library')
-@pytest.mark.parametrize('hz', [50, 100])
-def test_native_physics_matches_plant(ppo, tmp_path, monkeypatch, hz):
+@pytest.mark.parametrize('hz,scene', [(50, 'd435-right-cube'), (100, 'd435-right-cube'),
+                                      (100, 'd435-right-20261214')])
+def test_native_physics_matches_plant(ppo, tmp_path, monkeypatch, hz, scene):
     gripper = tmp_path/'gripper.json'
     gripper.write_text('{"simulated_amplitude": 10}')
     monkeypatch.setattr(ppo.Plant, 'gripper_config', gripper)
-    python, native = ppo.Plant(hz), ppo.Sampler(Path(os.environ['MIT_PPO_STEP']), hz)
+    python, native = ppo.Plant(hz, scene), ppo.Sampler(Path(os.environ['MIT_PPO_STEP']), hz, scene)
     for e in (python, native):
         e.reset(seed=271)
     rng = np.random.default_rng(33)

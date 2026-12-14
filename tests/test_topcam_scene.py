@@ -5,6 +5,7 @@ import shutil
 
 import mujoco
 import numpy as np
+import pytest
 
 from sim.piper_fast_grasp.demo import geometry_actions
 from sim.piper_fast_grasp.env import VerticalLift20Env
@@ -72,3 +73,27 @@ def test_portable_scene_reloads_after_move(tmp_path):
         mujoco.mj_forward(model, data)
         np.testing.assert_allclose(data.site_xpos, env.data.site_xpos, atol=1e-9)
         np.testing.assert_allclose(data.ctrl, env.data.ctrl)
+
+
+def test_export_preserves_mit_gravity_and_fitted_arm(tmp_path):
+    pytest.importorskip('torch')
+    from sim.piper_fast_grasp.mit_student import TOPCAM_SCENE
+    from sim.piper_fast_grasp.train_mit_student import Plant
+
+    gripper = tmp_path/'gripper.json'
+    gripper.write_text('{"simulated_amplitude": 10}')
+    with closing(Plant(100, TOPCAM_SCENE, gripper_config=gripper)) as env:
+        env.apply_arm_fit(dict(kp=env.kp*1.02, kv=np.arange(1., 8.), armature=np.linspace(.1, .2, 7),
+                               frictionloss=np.linspace(.3, .6, 7), delay_ms=0.))
+        env.reset(seed=29)
+        path = export_scene(env, tmp_path/'mit')
+        model = mujoco.MjModel.from_xml_path(str(path))
+        assert model.opt.noslip_iterations == 16
+        assert model.body_gravcomp[env.box_body] == 0
+        np.testing.assert_array_equal(model.body_gravcomp[model.dof_bodyid[env.dofs]], 1)
+        for name in ('actuator_gainprm', 'actuator_biasprm', 'dof_armature', 'dof_frictionloss'):
+            np.testing.assert_array_equal(getattr(model, name), getattr(env.model, name))
+        data = mujoco.MjData(model)
+        mujoco.mj_resetDataKeyframe(model, data, model.key('home').id)
+        for field in ('qpos', 'qvel', 'ctrl'):
+            np.testing.assert_array_equal(getattr(data, field), getattr(env.data, field))

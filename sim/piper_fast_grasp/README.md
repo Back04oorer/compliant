@@ -104,6 +104,23 @@ python -m sim.piper_fast_grasp.demo --lift20-timing outputs/lift20/my_run/policy
 - **方块与机械臂**　采集时桌上没有方块。沿用 40 mm、圆角 3 mm、55 g 的黑色方块模型。为在顶视画面内完成垂直抬升，设定中心为 (−440, −18, 22) mm，随机范围为 X ±25 mm、Y ±45 mm、偏航 ±45°。初始关节姿态由仿真设置。七轴使用 `next_20261214_121443` 的离线拟合参数，夹爪沿用原模型。
 - **核验**　12 个独立笔尖验证点的 MuJoCo 渲染中心对实拍去畸变角点的 RMS 为 1.87 px，最大 2.95 px。用 `geometry_actions(env, False, raise_height=.216)` 和种子 0 至 11 做仿真真值抓取，12 次均抬升 20 cm 并保持 0.25 s。未验证视觉策略或真机成功率。
 
+#### TopCam 场景中的 MIT 重力补偿与 100 Hz PPO
+
+在 5090 的仓库根目录执行。训练命令默认随机初始化，输出目录需为新目录。权重包含场景名、场景文件和 URDF 的校验值、重力补偿标志与控制频率。旧版 MIT 权重仍使用原工作区。训练和回放都需要 `next_20261214_121443/fit.json` 与本机归档的夹爪参数，路径可用 `--fit` 和 `--gripper` 指定。
+
+```bash
+run=outputs/pose_student/topcam_new_run
+.venv-lift/bin/python -m sim.piper_fast_grasp.mit_ppo \
+    --output "$run" --scene d435-right-20261214 --control-hz 100 \
+    --seed 121448 --steps 3600000 --episodes 16 --workers 8 --validation 16 --eval-every 12
+.venv-lift/bin/python -m sim.piper_fast_grasp.topcam_scene \
+    --mit-policy "$run/student.pt" --seed 214000 --camera grasp_detail
+.venv-lift/bin/python -m sim.piper_fast_grasp.topcam_scene \
+    --mit-policy "$run/student.pt" --seed 214000 --export "$run/scene"
+```
+
+带 `--mit-policy` 时先在仿真中闭环运行一次，再按实时时间回放关节与物体位姿。无窗口导出包含带重力补偿的独立 MJCF、网格、`home` 关键帧、`rollout.npz` 和 `metrics.json`。单独加载 MJCF 可复现动力学和初始状态，控制策略在 Python 中执行。策略输入包含带偏差的初始方块位姿，未接入 RGB-D 识别。参见 [PPO 实验记录](../../docs/NERO_MIT_PPO.md) 了解本轮多阶段训练与独立复测。
+
 ### 按实机顶视 D435i 适应右臂抓取
 
 `--scene d435-right` 使用右臂基座坐标。固定相机的外参来自序列号 947522072236 的会话

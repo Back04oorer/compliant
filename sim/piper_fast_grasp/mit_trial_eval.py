@@ -14,16 +14,17 @@ from . import student_trial
 from .mit_student import FIT_SHA256, PROFILE, MitStudent, digest, load
 from .run_record import write_json
 from .timed_eval import timings
-from .train_mit_student import Plant, StressPlant, cases
+from .train_mit_student import Plant, StressPlant, audit_groups
 
 
 def initialize(gripper, fit, checkpoint, stress):
     global plant, controller
     kind = StressPlant if stress else Plant
     kind.gripper_config = gripper
-    controller = MitStudent(load(checkpoint))
-    plant = kind(control_hz=controller.control_hz)
+    actor = load(checkpoint)
+    plant = kind(control_hz=actor.control_hz, scene_name=actor.scene_name)
     plant.apply_arm_fit(fit)
+    controller = MitStudent(actor, plant)
 
 
 def run(case):
@@ -34,7 +35,7 @@ def run(case):
     p.reset(seed=case['seed'], options=options)
     ctrl = controller
     ctrl.progress = None
-    area = SimpleNamespace(center=np.r_[p.layout_center, .020], half_span=np.array([.025, .045]))
+    area = SimpleNamespace(center=np.r_[p.layout_center, p.surface+.020], half_span=np.array([.025, .045]))
     clock = SimpleNamespace(now=10.)
     clock.monotonic = lambda: clock.now
     state = SimpleNamespace(ready=True, js_ready=False, effort=0.)
@@ -119,8 +120,7 @@ def main():
     if digest(args.fit) != FIT_SHA256:
         raise ValueError('Incorrect identification file')
     torch.set_num_threads(1)
-    baseline = json.loads((args.source/'candidate_audit.json').read_text())
-    jobs = [('paired48', baseline[24:72]), ('recorded', baseline[72:]), ('unseen96', cases(214000, 96))]
+    jobs = audit_groups(load(args.output/'student.pt').scene_name, args.source)
     init = (args.source/'student_right_gripper.json', json.loads(args.fit.read_text())['parameters'],
             args.output/'student.pt', args.stress)
     with ProcessPoolExecutor(args.workers, initializer=initialize, mp_context=mp.get_context('fork'),

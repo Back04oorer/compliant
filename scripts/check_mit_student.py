@@ -18,7 +18,8 @@ def check_inference(data, clock, checkpoint=None):
     if not np.isclose(float(data['dt']), ctrl.period):
         raise ValueError("轨迹与权重控制周期不一致")
     hz = ctrl.control_hz
-    area = SimpleNamespace(center=np.r_[ctrl.env.layout_center, .020], half_span=np.array([.025, .045]))
+    area = SimpleNamespace(center=np.r_[ctrl.env.layout_center, ctrl.env.surface+.020],
+                           half_span=np.array([.025, .045]))
     state = SimpleNamespace(ready=True, js_ready=False, effort=0.)
     sent = []
 

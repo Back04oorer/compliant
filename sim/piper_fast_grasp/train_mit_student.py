@@ -11,7 +11,7 @@ import numpy as np
 import torch
 
 from .mit_student import (D435_CUBE, FEATURES, FIT_SHA256, MAX_STEPS, PROFILE, URDF, MitStudent,
-                          DEFAULT_HZ, TRIAL_SECONDS, checked_hz, digest, load, network)
+                          DEFAULT_HZ, DEFAULT_SCENE, MIT_SCENES, TRIAL_SECONDS, checked_hz, digest, load, network)
 from .deadline_env import SteadyCubeEnv
 from .run_record import record_run, write_json, write_status
 from .student_trial import mit_waypoint
@@ -22,7 +22,11 @@ class Plant(SteadyCubeEnv):
     gravity_compensated = True
     episode_steps = MAX_STEPS
 
-    def __init__(self, control_hz=DEFAULT_HZ):
+    def __init__(self, control_hz=DEFAULT_HZ, scene_name=DEFAULT_SCENE, *, gripper_config=None):
+        self.scene_name = scene_name
+        self.scene = MIT_SCENES[scene_name]
+        if gripper_config is not None:
+            self.gripper_config = gripper_config
         self.control_hz = checked_hz(control_hz)
         self.episode_steps = TRIAL_SECONDS*self.control_hz
         super().__init__()
@@ -152,10 +156,10 @@ class StressPlant(Plant):
         super()._arm_control(target)
 
 
-def initialize(gripper, parameters, plant=Plant, control_hz=DEFAULT_HZ):
+def initialize(gripper, parameters, plant=Plant, control_hz=DEFAULT_HZ, scene_name=DEFAULT_SCENE):
     global env, actors
     plant.gripper_config = gripper
-    env = plant(control_hz=control_hz)
+    env = plant(control_hz=control_hz, scene_name=scene_name)
     env.apply_arm_fit(parameters)
     actors = {None: teacher}
 
@@ -164,7 +168,12 @@ def simulate(job):
     case, checkpoint, collect, trace = job
     if checkpoint not in actors:
         actors[checkpoint] = load(checkpoint)
-    controller = MitStudent(actors[checkpoint], env)
+    return rollout(env, actors[checkpoint], case, collect=collect, trace=trace)
+
+
+def rollout(env, actor, case, *, collect=False, trace=None):
+    """Drive a single MIT episode and optionally record the policy inputs and outputs."""
+    controller = MitStudent(actor, env)
     options = {}
     if 'layout' in case:
         options.update(box_xy_yaw=case['layout'], bias_xy=case['bias_xy'])
@@ -240,6 +249,15 @@ def cases(seed, n):
     return [dict(seed=i) for i in range(seed, seed+n)]
 
 
+def audit_groups(scene_name, source):
+    # Recorded layouts are absolute positions in the old workspace.
+    unseen = ('unseen96', cases(214000, 96))
+    if scene_name != DEFAULT_SCENE:
+        return [unseen, ('fresh96', cases(215000, 96))]
+    baseline = json.loads((source/'candidate_audit.json').read_text())
+    return [('paired48', baseline[24:72]), ('recorded', baseline[72:]), unseen]
+
+
 def physical_weights(actor, units):
     # Fold loss normalization into the final linear layer once on export.
     state = actor.state_dict()
@@ -298,9 +316,13 @@ def main():
     torch.set_num_threads(1)
     args.output.mkdir(parents=True, exist_ok=True)
     gripper = args.source/'student_right_gripper.json'
-    hz = DEFAULT_HZ if args.task == 'train' else load(args.output/'student.pt').control_hz
+    hz, scene_name = DEFAULT_HZ, DEFAULT_SCENE
+    if args.task != 'train':
+        policy = load(args.output/'student.pt')
+        hz, scene_name = policy.control_hz, policy.scene_name
     with ProcessPoolExecutor(args.workers, initializer=initialize, mp_context=mp.get_context('fork'),
-                             initargs=(gripper, params, StressPlant if args.task == 'stress' else Plant, hz)) as pool:
+                             initargs=(gripper, params, StressPlant if args.task == 'stress' else Plant,
+                                       hz, scene_name)) as pool:
         if args.task == 'train':
             cfg = dict(seed=121443, epochs=60, rollouts=[[210000, 144], [211000, 96]],
                        validation=[212000, 32], fit_sha256=FIT_SHA256, gripper=digest(gripper),
@@ -310,9 +332,7 @@ def main():
         elif args.task == 'stress':
             batch(pool, cases(214000, 96), args.output/'student.pt', args.output, 'stress96', trace=args.trace)
         else:
-            baseline = json.loads((args.source/'candidate_audit.json').read_text())
-            for name, jobs in [('paired48', baseline[24:72]), ('recorded', baseline[72:]),
-                               ('development96', cases(213000, 96)), ('unseen96', cases(214000, 96))]:
+            for name, jobs in [('development96', cases(213000, 96)), *audit_groups(scene_name, args.source)]:
                 batch(pool, jobs, args.output/'student.pt', args.output, name, trace=args.trace)
 
 

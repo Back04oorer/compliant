@@ -9,7 +9,7 @@ import torch
 from torch import nn
 
 from .env import VerticalLift20Env
-from .model import D435_CUBE, URDF
+from .model import D435_CUBE, D435_20261214, URDF
 from .student_guard import StudentChecks
 
 PROFILE = "mit_sysid_121443_v5"
@@ -19,6 +19,9 @@ DEFAULT_HZ = 50
 TRIAL_SECONDS = 9
 MAX_STEPS = TRIAL_SECONDS*DEFAULT_HZ
 FEATURES = 12
+DEFAULT_SCENE = "d435-right-cube"
+TOPCAM_SCENE = "d435-right-20261214"
+MIT_SCENES = {DEFAULT_SCENE: D435_CUBE, TOPCAM_SCENE: D435_20261214}
 
 
 def checked_hz(hz):
@@ -37,10 +40,16 @@ def network():
 
 def load(path=CHECKPOINT):
     saved = torch.load(path, map_location="cpu", weights_only=True)
+    scene_name = saved.get("scene_name", DEFAULT_SCENE)
+    if scene_name not in MIT_SCENES:
+        raise ValueError("未知 MIT 场景")
+    if saved.get("gravity_compensated", scene_name == DEFAULT_SCENE) is not True:
+        raise ValueError("MIT 策略需要机械臂重力补偿")
     if (saved["profile"], saved["fit_sha256"], saved["scene"], saved["urdf"]) != (
-            PROFILE, FIT_SHA256, digest(D435_CUBE), digest(URDF)):
+            PROFILE, FIT_SHA256, digest(MIT_SCENES[scene_name]), digest(URDF)):
         raise ValueError("MIT Student 权重与辨识、场景或 URDF 版本不符")
     actor = network()
+    actor.scene_name = scene_name
     actor.control_hz = checked_hz(saved.get("control_hz", DEFAULT_HZ))
     actor.load_state_dict(saved["actor"])
     if not all(torch.isfinite(p).all() for p in actor.parameters()):
@@ -56,7 +65,7 @@ class Progress:
     min_height: float
 
 
-def observation(progress, pose, tip, axes, width, surface, j6, control_hz=DEFAULT_HZ):
+def observation(progress, pose, tip, axes, width, surface, j6, control_hz=DEFAULT_HZ, center=None):
     """Feedback and history for a single continuous five-output policy."""
     if progress is None:
         rotation = np.empty(9)
@@ -69,9 +78,11 @@ def observation(progress, pose, tip, axes, width, surface, j6, control_hz=DEFAUL
     yaw = (yaw + np.pi/4) % (np.pi/2) - np.pi/4
     z = tip[2]-surface
     minimum = min(p.min_height, z)
+    # Legacy checkpoints use a fixed origin, slightly offset from their layout center.
+    xy = p.xy+.27 if center is None else p.xy-center
     # Preserve the original velocity feature (5 mm per 20 ms = 0.25 m/s).
     features = np.r_[(p.xy-tip[:2])/.03, (z-.02)/.06, (tip-p.previous)/(.25/control_hz), yaw/.3,
-                     (width-.04)/.02, (minimum-.02)/.025, j6, (p.xy+.27)/.05]
+                     (width-.04)/.02, (minimum-.02)/.025, j6, xy/.05]
     return features.astype(np.float32), Progress(p.xy, p.yaw, tip, minimum)
 
 
@@ -120,7 +131,8 @@ def ik(env, q, width, action):
 
     diff = limit(dq)
     height = r.site_xpos[env.tip, 2] - env.surface
-    if height < .080 and jac[2, 1] < .1:
+    # The TopCam home pose reverses J2's vertical direction. Preserve its sign in the solve.
+    if height < .080 and abs(jac[2, 1]) < .1:
         raise ValueError("下探时 J2 高度雅可比异常")
     if height < .029 and action[2] < 0:
         # Use J2 for the last few mm. Distributing this small displacement over
@@ -159,7 +171,11 @@ class MitStudent(StudentChecks):
             raise ValueError("MIT 策略与仿真控制频率不一致")
         self.period = 1./self.control_hz
         self.max_steps = TRIAL_SECONDS*self.control_hz
-        self.env = env if env is not None else VerticalLift20Env(scene=D435_CUBE)
+        self.scene_name = getattr(actor, "scene_name", getattr(env, "scene_name", DEFAULT_SCENE))
+        if env is not None and getattr(env, "scene_name", DEFAULT_SCENE) != self.scene_name:
+            raise ValueError("MIT 策略与仿真场景不一致")
+        self.env = env if env is not None else VerticalLift20Env(scene=MIT_SCENES[self.scene_name])
+        self.center = None if self.scene_name == DEFAULT_SCENE else self.env.layout_center
         self.env.control_hz = self.control_hz
         self.progress = None
 
@@ -177,7 +193,7 @@ class MitStudent(StudentChecks):
         tip = ref.site_xpos[env.tip].copy()
         axes = ref.site_xmat[env.tip].reshape(3, 3)
         self.features, self.pending = observation(self.progress, pose, tip, axes, width, env.surface, q[5],
-                                                  self.control_hz)
+                                                  self.control_hz, self.center)
         with torch.no_grad():
             motion = self.actor(torch.from_numpy(self.features)).numpy()
         if motion.shape != (5,) or not np.isfinite(motion).all():
