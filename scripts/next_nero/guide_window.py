@@ -146,9 +146,9 @@ class Window(QWidget):
             p.setBrush(QColor(color))
             p.drawRoundedRect(QRectF(x, y, w, h), r, r)
 
-        step = cue(self.samples)
         label, color = STATES[self.state]
         preview = self.state.startswith("preview")
+        step = cue(self.samples, preview=preview)
         waiting = self.state in ("waiting", "missing", "armed_missing")
         rehearsal = self.state in REHEARSAL
         elapsed = (self.samples if self.recorded is None else self.recorded)//100
@@ -174,6 +174,8 @@ class Window(QWidget):
             text(30, 337, prompt, 44, "#ffcf86", True)
         else:
             text(30, 342, f"{step['remaining']:02d}", 72, TEAL if not waiting else MUTED, True)
+            if not preview:
+                text(132, 303, f"示范  {step['repeat']} / {step['repeats']}", 19, TEAL, True)
             text(131, 338, "秒后换动作" if preview else "秒后自动暂停", 22, MUTED)
         box(33, 367, 320, 8, "#34485c", 4)
         if step["fraction"] > 0:

@@ -20,24 +20,32 @@ MOVES = (
     (82, "模拟抓取", "空中下探、抬起，再换个位置。", (2, 4, 7)),
 )
 TIPS = ("先从小幅动作开始", "换一个起点", "换一个高度", "平稳地改变快慢", "换个方向重复")
-LOOP = 9000  # 90 seconds at 100 Hz
+VIDEO_SECONDS = 90
+REPEATS = 2  # Play the same clip twice per recorded move, at its original speed.
+LOOP = VIDEO_SECONDS * 100 * REPEATS
 REHEARSAL = {"waiting", "ready", "pause", "complete", "armed", "armed_missing"}
 
 
-def cue(samples, complete=False):
+def cue(samples, complete=False, *, preview=False):
     # A completion message refers to the previous action at a boundary.
     if complete and samples:
         samples -= 1
-    cycle, offset = divmod(samples, LOOP)
-    i = max(j for j, step in enumerate(MOVES) if step[0]*100 <= offset)
+    repeats = 1 if preview else REPEATS
+    loop = VIDEO_SECONDS*100 if preview else LOOP
+    cycle, offset = divmod(samples, loop)
+    i = max(j for j, step in enumerate(MOVES) if step[0]*100*repeats <= offset)
     start, name, hint, focus = MOVES[i]
     end, next_name, _, _ = MOVES[(i+1) % len(MOVES)]
-    length = (end*100 or LOOP)-start*100
-    done = length if complete else offset-start*100
+    clip = ((end or VIDEO_SECONDS)-start)*100
+    length = clip*repeats
+    begin = start*100*repeats
+    repeat, within = divmod(offset-begin, clip)
+    done = length if complete else offset-begin
     return dict(index=i, name=name, hint=hint, following=next_name, lap=cycle+1, focus=focus,
-                start=cycle*LOOP+start*100, end=cycle*LOOP+start*100+length,
+                start=cycle*loop+begin, end=cycle*loop+begin+length,
                 tip=TIPS[cycle % len(TIPS)], remaining=(length-done+99)//100,
-                fraction=done/length, frame=offset//4)
+                fraction=done/length, repeat=repeat+1, repeats=repeats,
+                first_frame=start*25, clip_frames=clip//4, frame=start*25+within//4)
 
 
 class DemoClock:
@@ -47,19 +55,18 @@ class DemoClock:
         self.start = None
 
     def frame(self, now, samples, state):
-        step = cue(samples)
+        step = cue(samples, preview=state.startswith("preview"))
         if state not in REHEARSAL:
             self.start = None
             return step["frame"]
         if self.start != step["start"]:
             self.start = step["start"]
             self.since = now
-        elapsed = int((now-self.since)*100) % (step["end"]-self.start)
-        return (self.start % LOOP + elapsed)//4
+        return step["first_frame"] + int((now-self.since)*25) % step["clip_frames"]
 
 
-def status_line(samples, complete=False):
-    step = cue(samples, complete)
+def status_line(samples, complete=False, *, preview=False):
+    step = cue(samples, complete, preview=preview)
     if complete:
         return (f"第 {step['lap']} 轮 · {step['name']}已完成，录制已暂停"
                 f" · 按 R 准备{step['following']}，Q 保存退出")

@@ -48,18 +48,38 @@ def samples(decoder, start=0, stop=100, mode="mit", omit=()):
 class NextTest(unittest.TestCase):
     def test_guide_loop(self):
         self.assertEqual(len(MOVES), 10)
-        self.assertEqual(LOOP, 9000)
+        self.assertEqual(LOOP, 18000)
         self.assertEqual({j for m in MOVES for j in m[3]}, set(range(1,8)))
+        clock = DemoClock()
         for n, idx, remaining, frame in [(0, 0, 10, 0), (999, 0, 1, 249),
                                          (1000, 1, 10, 250), (5999, 5, 1, 1499),
                                          (6000, 6, 7, 1500), (6700, 7, 7, 1675),
                                          (7400, 8, 8, 1850), (8200, 9, 8, 2050),
                                          (8999, 9, 1, 2249), (9000, 0, 10, 0)]:
-            step = cue(n)
+            step = cue(n, preview=True)
             self.assertEqual((step["index"], step["remaining"], step["frame"]),
                              (idx, remaining, frame))
-        self.assertEqual(cue(8999)["following"], cue(9000)["name"])
-        self.assertEqual(cue(9000)["lap"], 2)
+            for state in ("preview", "preview_pause"):
+                self.assertEqual(clock.frame(0, n, state), frame)
+        self.assertEqual(cue(LOOP-1)["following"], cue(LOOP)["name"])
+        self.assertEqual(cue(LOOP)["lap"], 2)
+
+    def test_two_replays_share_one_countdown(self):
+        clock = DemoClock()
+        for lap in (0, 1):
+            for i, (start, *_) in enumerate(MOVES):
+                seconds = [10]*6 + [7, 7, 8, 8]
+                length = seconds[i]*100
+                begin = lap*LOOP + start*200
+                for offset in (0, 4, length-1, length, length+4, 2*length-1):
+                    step = cue(begin+offset)
+                    self.assertEqual((step["index"],step["start"],step["end"]),
+                                     (i, begin, begin+2*length))
+                    self.assertEqual(step["repeat"], 1+offset//length)
+                    self.assertEqual(step["remaining"], 2*seconds[i]-offset//100)
+                    self.assertEqual(step["fraction"], offset/(2*length))
+                    self.assertEqual(clock.frame(0, begin+offset, "record"),
+                                     start*25+(offset%length)//4)
 
     def test_ranges_ignore_repositioning_and_short_fragments(self):
         spans = JointRanges()
@@ -109,7 +129,7 @@ class NextTest(unittest.TestCase):
         self.assertEqual(clock.frame(30., 120, "pause"), 0)
         self.assertEqual(clock.frame(32., 120, "armed"), 50)
         self.assertEqual(clock.frame(34., 140, "record"), 35)
-        for start, length in ((1000, 10), (6000, 7), (8200, 8), (9000, 10)):
+        for start, length in ((2000, 10), (12000, 7), (16400, 8), (18000, 10)):
             first = cue(start)["frame"]
             self.assertEqual(clock.frame(100., start, "complete"), first)
             self.assertEqual(clock.frame(100.+length-1, start, "complete"), first+(length-1)*25)
@@ -182,18 +202,18 @@ class NextTest(unittest.TestCase):
         self.assertEqual(list(map(len, episodes)), [70, 60])
 
     def test_long_wait_does_not_advance_timer_or_shorten_either_take(self):
-        rows = samples(Decoder("mit"), stop=3210)
-        for i in (0, 1600):
+        rows = samples(Decoder("mit"), stop=5210)
+        for i in (0, 2600):
             for j in range(i, i+500):
                 rows[j] = (rows[j][0], rows[i+500][1])
-        reports, episodes = self.guided_recording(rows, {5:b"r", 1600:b"r", 3200:b"q"})
+        reports, episodes = self.guided_recording(rows, {5:b"r", 2600:b"r", 5200:b"q"})
         self.assertEqual(reports[4], (0, "mit", "ready"))
         self.assertEqual(reports[5:500], [(0, "mit", "armed")]*495)
-        self.assertEqual(reports[1599], (1000, "mit", "complete"))
-        self.assertEqual(reports[1600:2100], [(1000, "mit", "armed")]*500)
-        self.assertEqual(reports[-1], (2000, "mit", "complete"))
-        self.assertEqual(list(map(len, episodes)), [1000, 1000])
-        for stamps, first in zip(episodes, (500, 2100)):
+        self.assertEqual(reports[2599], (2000, "mit", "complete"))
+        self.assertEqual(reports[2600:3100], [(2000, "mit", "armed")]*500)
+        self.assertEqual(reports[-1], (4000, "mit", "complete"))
+        self.assertEqual(list(map(len, episodes)), [2000, 2000])
+        for stamps, first in zip(episodes, (500, 3100)):
             self.assertGreaterEqual(stamps[0], rows[first-20][0])
             self.assertLessEqual(stamps[0], rows[first][0])
 
@@ -209,7 +229,7 @@ class NextTest(unittest.TestCase):
                     self.assertEqual(json.loads(listener.recv(256))[2], state)
 
     def test_wait_after_each_action_including_loop(self):
-        sizes = [1000]*6 + [700,700,800,800,1000]
+        sizes = [2000]*6 + [1400,1400,1600,1600,2000]
         starts = np.cumsum([0]+[n+200 for n in sizes[:-1]]).tolist()
         quit_at = sum(sizes)+200*len(sizes)
         rows = samples(Decoder("mit"), stop=quit_at+5)
@@ -222,6 +242,7 @@ class NextTest(unittest.TestCase):
             self.assertEqual((stamps[0], stamps[-1]), (rows[start][0], rows[stop-1][0]))
             self.assertEqual(reports[start], (end-len(stamps), "mit", "armed"))
             self.assertEqual(reports[start+19], (end-len(stamps)+20, "mit", "record"))
+            self.assertEqual(reports[start+len(stamps)//2-1], (end-len(stamps)//2, "mit", "record"))
             self.assertEqual(reports[stop-1:stop+200], [(end, "mit", "complete")]*201)
             done = cue(end, complete=True)
             self.assertEqual((done["index"], done["remaining"], done["fraction"]), (i%len(MOVES), 0, 1))
@@ -229,13 +250,13 @@ class NextTest(unittest.TestCase):
             self.assertEqual(done["following"], cue(end)["name"])
 
     def test_resume_close_to_boundary(self):
-        rows = samples(Decoder("mit"), stop=2250)
-        rows[990:1000] = [None]*10
-        reports, episodes = self.guided_recording(rows, {0:b"r", 1100:b"r", 2200:b"q"})
-        self.assertEqual(list(map(len, episodes)), [990, 50, 1000])
-        self.assertEqual(reports[1048], (999, "mit", "record"))
-        self.assertEqual(reports[1049:1100], [(1000, "mit", "complete")]*51)
-        self.assertEqual(reports[-1], (2000, "mit", "complete"))
+        rows = samples(Decoder("mit"), stop=4250)
+        rows[1990:2000] = [None]*10
+        reports, episodes = self.guided_recording(rows, {0:b"r", 2100:b"r", 4200:b"q"})
+        self.assertEqual(list(map(len, episodes)), [1990, 50, 2000])
+        self.assertEqual(reports[2048], (1999, "mit", "record"))
+        self.assertEqual(reports[2049:2100], [(2000, "mit", "complete")]*51)
+        self.assertEqual(reports[-1], (4000, "mit", "complete"))
 
     def test_listen_standard_data_filters(self):
         from next_nero.stream import WATCH, listen
