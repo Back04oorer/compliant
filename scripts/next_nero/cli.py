@@ -14,7 +14,7 @@ import tty
 import numpy as np
 
 from can_by_serial import resolve_can
-from .guide import Guide, accepted, cue, status_line
+from .guide import Guide, LOOP, REPEATS, accepted, cue, status_line
 from .ranges import JointRanges, report as report_ranges
 from .stream import Decoder, HISTORY, MotionStart, listen
 from .pipeline import Monitor, Recording, profile, train_model
@@ -67,7 +67,7 @@ def preview(args):
             n = int(elapsed*100)
             guide.show(now, n, args.mode, "preview" if running else "preview_pause", 0)
             if n//100 != last:
-                print("预览" if running else "已暂停", status_line(n))
+                print("预览" if running else "已暂停", status_line(n, preview=True))
                 last = n//100
             time.sleep(.04)
 
@@ -97,7 +97,8 @@ def observe(args, root, metadata):
         if not sys.stdin.isatty():
             raise ValueError("请在终端按 R 准备或暂停录制")
         print("先看示范，按 R 准备，右从臂动起来后开始录制。保持空载、无接触。")
-        print("每个动作录完自动暂停。R 取消等待或暂停录制，Q 保存退出。")
+        print(f"每轮 {LOOP//100} 秒，同一动作连续示范 {REPEATS} 遍后自动暂停。")
+        print("R 取消等待或暂停录制，Q 保存退出。")
     print(f"右从臂 {interface} · {args.mode.upper()} · 只收不发 · 100 Hz · q 退出")
     start = report = time.monotonic()
     count = 0
