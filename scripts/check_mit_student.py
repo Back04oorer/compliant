@@ -19,7 +19,7 @@ def check_inference(data, clock, checkpoint=None):
         raise ValueError("轨迹与权重控制周期不一致")
     hz = ctrl.control_hz
     area = SimpleNamespace(center=np.r_[ctrl.env.layout_center, ctrl.env.surface+.020],
-                           half_span=np.array([.025, .045]))
+                           half_span=ctrl.env.layout_half_span)
     state = SimpleNamespace(ready=True, js_ready=False, effort=0.)
     sent = []
 

@@ -86,3 +86,36 @@ def test_motion_prior_uses_camera_coordinates_and_preserves_validated_seed():
 def test_split_seeds_are_disjoint():
     groups = [set(range(start, start+count)) for start, count in SPLITS.values()]
     assert len(set.union(*groups)) == sum(map(len, groups))
+
+
+def test_wide_checkpoint_controls_reset_and_inference(tmp_path, scene):
+    from sim.piper_fast_grasp.mit_student import load
+    from sim.piper_fast_grasp.mit_ppo import export
+    env, actor = scene
+    file = tmp_path/'wide.pt'
+    torch.save(export(actor, 25, 100, TOPCAM_SCENE, wide=True), file)
+    wide = load(file)
+    live = MitStudent(wide)
+    assert live.fast_close
+    np.testing.assert_allclose(live.env.layout_half_span, [.15, .15])
+    np.testing.assert_allclose(env.layout_half_span, [.025, .045])
+    MitStudent(wide, env)
+    for sign in (-1, 1):
+        xy = env.layout_center + sign*env.layout_half_span
+        assert np.all(env.xy_min < xy) and np.all(xy < env.xy_max)
+    env.reset(seed=310000)
+    sample = env.seen.copy()
+    assert np.any(abs(sample[:2]-env.layout_center) > [.025, .045])
+    env.episode_steps = 2
+    result, pairs = rollout(env, dict(seed=310000, truth=sample, estimate=sample), wide, True, True)
+    assert result['started'] and len(pairs) == 2
+
+
+def test_delayed_gripper_queue_resets_between_layouts(scene):
+    env, _ = scene
+    env.delayed_gripper()
+    for seed in (1, 2):
+        env.reset(seed=seed)
+        env.target[7] = .060
+        assert [env.jaw_goal() for _ in range(3)] == [.038, .038, .030]
+    np.testing.assert_allclose(env.model.actuator_biasprm[env.jaws, 2], -140.4)

@@ -109,11 +109,12 @@ def check_mit_follower(node, *, topcam=False):
     check_parameters(node, "nero_ctrl_node", direct)
 
 
-def check_topcam(node):
+def check_topcam(node, *, policy="student"):
     """Passive CAN snapshots and ROS parameter reads only. No probes or mux selection."""
     interface = bound_interface()
     preflight(interface, restore_gripper=True)
-    prepare_start(lambda: snapshot(interface), None, execute=False, scene_path=TOPCAM_SCENE)
+    options = dict(wide=True) if policy == "wide" else {}
+    prepare_start(lambda: snapshot(interface), None, execute=False, scene_path=TOPCAM_SCENE, **options)
     check_mit_follower(node, topcam=True)
     mux_identity(node, discovery_timeout=2.)
     print("TopCam 只读检查完成，未接管右臂。")
@@ -189,7 +190,7 @@ def deploy(node, *, mit=False, topcam=None):
             print("已连接 teleop 的 right follower。M 确认移动到训练起始姿态。", flush=True)
             arrived = prepare_start(lambda: snapshot(interface),
                                     connect, execute=True, report=node.get_logger().info,
-                                    scene_path=TOPCAM_SCENE if topcam else None)
+                                    scene_path=TOPCAM_SCENE if topcam else None, wide=topcam == "wide")
         finally:
             homing.destroy_node()
         if not arrived:
@@ -230,7 +231,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--mit-sysid", action="store_true")
-    group.add_argument("--topcam", choices=("student", "04", "06"))
+    group.add_argument("--topcam", choices=("student", "wide", "04", "06"))
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     if args.check and not args.topcam:
@@ -246,7 +247,7 @@ def main():
         node = rclpy.create_node(f"student_right_session_{os.getpid()}")
         try:
             if args.check:
-                check_topcam(node)
+                check_topcam(node, policy=args.topcam)
             else:
                 deploy(node, mit=args.mit_sysid, topcam=args.topcam)
         except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:

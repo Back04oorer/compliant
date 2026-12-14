@@ -6,6 +6,7 @@ follower_pid=
 follower_log=
 follower_driver=
 topcam_dir=../outputs/topcam_fp_student_20261214_100hz
+topcam_wide_dir=../outputs/topcam_fp_wide_20261214_100hz
 log_view_pid=
 stop_follower() {
   [[ -n "$follower_pid" ]] || return 0
@@ -101,6 +102,11 @@ main_menu() {
 topcam_menu() {
   echo
   echo 'TopCam 蒸馏 Student · 100 Hz MIT 重力补偿 · 30 Hz FoundationPose'
+  if [[ "${1:-student}" == wide ]]; then
+    echo '  当前 30 × 30 cm 实验版，抬升到边缘可能出画。w 切回 5 × 9 cm'
+  else
+    echo '  当前 5 × 9 cm。w 切到 30 × 30 cm 实验版'
+  fi
   if [[ "$follower_driver" == ./teleop ]]; then
     echo '  本窗口运行着旧版从臂。请返回 2 → 1 查看日志，空载后按 Ctrl+C 停止。'
   elif [[ -n "$follower_pid" ]]; then
@@ -109,18 +115,27 @@ topcam_menu() {
   echo '  1. 启动 TopCam 右从臂并使能 / 查看日志（先停旧主从臂、确认空载，b 返回）'
   echo '  2. 只读检查（MIT 参数、驱动接口、回位路径）'
   echo '  3. 只读预览（黑块跟踪与策略推理，Q 关闭窗口）'
-  echo '  4. 真机部署（M 回位 → RUN → READY 后 N 走 10 步 / G 连续，S 保持，Q 退出）'
+  echo '  4. 真机部署（M 回位 → RUN → READY 后 N 走 10 步 / G 连续，S 保持，R 原地松爪回位，Q 退出）'
   echo '  0. 离线自检（无需相机或机械臂）'
   echo '  b. 返回主菜单'
 }
 
 topcam_session() {
-  local choice mode status
+  local choice mode status policy=student candidate="$topcam_dir"
   while true; do
     check_follower
-    topcam_menu
+    topcam_menu "$policy"
     read -rp 'TopCam > ' choice || exit 0
     case "$choice" in
+      w|W)
+        if [[ "$policy" == wide ]]; then
+          policy=student
+          candidate="$topcam_dir"
+        else
+          policy=wide
+          candidate="$topcam_wide_dir"
+        fi
+        continue ;;
       1) show_follower "$topcam_dir/dual_arm_teleop/teleop" || true; continue ;;
       2) mode=check ;;
       3) mode=preview ;;
@@ -128,16 +143,16 @@ topcam_session() {
       0) mode=offline ;;
       b|B) return 0 ;;
       q|Q) exit 0 ;;
-      *) echo '请输入 0 至 4 或 b。'; continue ;;
+      *) echo '请输入 0 至 4、w 或 b。'; continue ;;
     esac
-    if [[ ! -x "$topcam_dir/scripts/student_right" || ! -f "$topcam_dir/topcam.sha256" ]]; then
-      echo "未找到完整的 TopCam 部署目录 $topcam_dir" >&2
+    if [[ ! -x "$candidate/scripts/student_right" || ! -f "$candidate/topcam.sha256" ]]; then
+      echo "未找到完整的 TopCam 部署目录 $candidate" >&2
       continue
     fi
     # Keep the TUI-owned follower running while the foreground command exits.
     status=0
     trap ':' INT
-    "$topcam_dir/scripts/student_right" topcam "$mode" student || status=$?
+    "$candidate/scripts/student_right" topcam "$mode" "$policy" || status=$?
     trap - INT
     if (( status != 0 && status != 130 )); then
       echo "TopCam 操作未完成（$status），请检查上方提示。" >&2

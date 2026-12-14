@@ -10,6 +10,30 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_wide_rotated_mask_needs_depth_and_unique_candidate(monkeypatch):
+    cv2 = pytest.importorskip("cv2")
+    monkeypatch.syspath_prepend(str(ROOT/".foundationpose/tools"))
+    from black_cube import BlackCubeSearch
+    from workspace_overlay import TrainingWorkspace
+
+    k = np.array([[600., 0., 320.], [0., 600., 240.], [0., 0., 1.]])
+    transform = np.diag([1., -1., -1., 1.])
+    transform[2, 3] = .62
+    area = TrainingWorkspace(transform, np.array([0., 0., .02]), np.full(2, .3),
+                             SimpleNamespace(fx=600., fy=600., ppx=320., ppy=240.))
+    search = BlackCubeSearch(area, k)
+    image = np.full((480, 640, 3), 220, np.uint8)
+    depth = np.full(image.shape[:2], .62, np.float32)
+    diamond = np.array([[0, -29], [29, 0], [0, 29], [-29, 0]])
+    cv2.fillConvexPoly(image, diamond + [461, 100], (0, 0, 0))
+    assert search.candidate(image, depth) is None
+    depth[image[:, :, 0] == 0] = .58
+    assert search.candidate(image, depth)[100, 461]
+    cv2.fillConvexPoly(image, diamond + [320, 240], (0, 0, 0))
+    depth[image[:, :, 0] == 0] = .58
+    assert search.candidate(image, depth) is None
+
+
 def test_topcam_closing_lead_preserves_arm_slew_and_contact():
     from sim.piper_fast_grasp.student_trial import mit_waypoint, jaw_gap_limit
     arm = np.linspace(-.3, .3, 7)
@@ -29,7 +53,7 @@ def test_topcam_closing_lead_preserves_arm_slew_and_contact():
         assert waypoint(*args) == waypoint(*args, False)
 
 
-@pytest.mark.parametrize("policy,enabled", [("student", True), ("04", False), ("06", False), ("", False)])
+@pytest.mark.parametrize("policy,enabled", [("student", True), ("wide", True), ("04", False), ("06", False), ("", False)])
 def test_fast_close_bridge_is_directional_and_student_only(monkeypatch, policy, enabled):
     pytest.importorskip("rclpy")
     monkeypatch.syspath_prepend(str(ROOT/"scripts"))

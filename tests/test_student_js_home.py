@@ -172,3 +172,12 @@ def test_topcam_full_open_return_path(monkeypatch):
     with pytest.raises(home.CubeZoneClearanceError):
         home.prepare_start(lambda: low, lambda: pytest.fail("unexpected motion"), execute=True,
                            scene_path=TOPCAM_SCENE, return_stop=lambda: False)
+
+
+def test_wide_home_clears_reserved_square(monkeypatch):
+    pytest.importorskip("pinocchio")
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]/"scripts"))
+    from student_start_pose import StartPath, TOPCAM_SCENE
+    path = StartPath(scene_path=TOPCAM_SCENE, wide=True)
+    assert list(path.shapes[-1].halfSide) == pytest.approx([.18, .18, .03])
+    path.sweep(path.goal, path.goal, .076, .100)

@@ -38,7 +38,7 @@ def trial_episode(p, ctrl, case, *, camera=None):
         options.update(box_xy_yaw=case['layout'], bias_xy=case['bias_xy'])
     p.reset(seed=case['seed'], options=options)
     ctrl.progress = None
-    area = SimpleNamespace(center=np.r_[p.layout_center, p.surface+.020], half_span=np.array([.025, .045]))
+    area = SimpleNamespace(center=np.r_[p.layout_center, p.surface+.020], half_span=p.layout_half_span)
     clock = SimpleNamespace(now=10.)
     clock.monotonic = lambda: clock.now
     state = SimpleNamespace(ready=True, js_ready=False, effort=0.)

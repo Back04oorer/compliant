@@ -18,6 +18,7 @@ GRIPPER = ROOT / "config/student_right_gripper.json"
 SERIAL = "947522072236"
 SIZE = (640, 480)
 CANDIDATES = {
+    "wide": ("topcam_30cm_01/fit_final", "288ea6424e604d36217b072f78dc87c5bf12ef19609fdcbba7b892a68519859f"),
     "student": ("topcam_fp_06_distill_01/fit", mit_student.TOPCAM_STUDENT_SHA256),
     "04": ("mit_ppo_topcam_20261214_100hz_mj410_04", "1ddf0cccfa9c138673f637bd621a5398b1bd72f485e01a793aca89ccd544df62"),
     "06": ("mit_ppo_topcam_20261214_100hz_mj410_06/paired", "48af9efe5c11bea53e05f8bc49d7180fcf611221facc0f8fe06ab3ed8c789020"),
@@ -37,6 +38,8 @@ def load(policy, mesh):
     require_digest(GRIPPER, "d05791e973fd6bf27ffe502670bd15bfb400c58007e0788b98ca1b1c46f8b213")
     require_digest(mesh, "7a1abc138933709b77f24e59268e09b6a1de448f64a658de9f6ccacace9f8f52")
     actor = mit_student.load(checkpoint)
+    if actor.wide != (policy == "wide"):
+        raise ValueError("TopCam 权重与所选工作区不符")
     if (actor.scene_name, actor.control_hz) != (mit_student.TOPCAM_SCENE, 100):
         raise ValueError("TopCam 需要 2026-12-14 重建场景、重力补偿和 100 Hz 权重")
     ctrl = mit_student.MitStudent(actor)
@@ -66,7 +69,7 @@ class TopCam:
         self.maps = cv2.initUndistortRectifyMap(K, distortion, None, K, SIZE, cv2.CV_32FC1)
         intr = SimpleNamespace(fx=K[0, 0], fy=K[1, 1], ppx=K[0, 2], ppy=K[1, 2])
         self.area = TrainingWorkspace(transform, np.r_[env.layout_center, env.surface+.020],
-                                      np.array([.050, .090]), intr)
+                                      2*env.layout_half_span, intr)
 
     def rectify(self, image, depth):
         # Both arrays are in the original color grid after rs.align. Never blend depths.
@@ -77,6 +80,8 @@ class TopCam:
 
 
 def offline_check(ctrl, camera):
+    if ctrl.actor.wide:
+        print("30 × 30 cm 实验版，边缘抬升时方块可能离开视野。", flush=True)
     if ctrl.fast_close:
         from .student_trial import TOPCAM_CLOSE_LEAD
         print(f"TopCam Student 闭爪提前量最大 {TOPCAM_CLOSE_LEAD*1000:.0f} mm，"

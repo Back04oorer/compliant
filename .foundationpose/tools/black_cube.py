@@ -24,10 +24,14 @@ class BlackCubeSearch:
         area, K = self.area, self.K
         # Include the whole silhouette when its center is on the workspace edge.
         center_z = np.linalg.solve(area.base_from_camera, np.r_[area.center, 1.])[2]
-        side = .040 * K[0, 0] / center_z
+        center_side = .040 * K[0, 0] / center_z
+        # Across the 30 cm square a cube's apparent size changes substantially.
+        # Project its centre plane at each contour rather than using a single depth.
+        wide = max(area.half_span) > .10
+        margin = 1.5*center_side if wide else center_side
         corners = area.pixels[:4]
-        x, y = np.maximum(0, np.floor(corners.min(axis=0)-side)).astype(int)
-        xmax, ymax = np.minimum(image.shape[1::-1], np.ceil(corners.max(axis=0)+side)).astype(int)
+        x, y = np.maximum(0, np.floor(corners.min(axis=0)-margin)).astype(int)
+        xmax, ymax = np.minimum(image.shape[1::-1], np.ceil(corners.max(axis=0)+margin)).astype(int)
         if xmax <= x or ymax <= y:
             return None
         dark = cv2.inRange(image[y:ymax, x:xmax], (0, 0, 0), (85, 85, 85))
@@ -36,11 +40,24 @@ class BlackCubeSearch:
         mask = None
         for contour in contours:
             bx, by, w, h = cv2.boundingRect(contour)
+            side = center_side
+            if wide:
+                ray = np.linalg.solve(K, [x+bx+w/2, y+by+h/2, 1.])
+                transform = area.base_from_camera
+                dz = transform[2, :3] @ ray
+                if dz >= -1e-6:
+                    continue
+                side = .040*K[0, 0]*dz / (area.center[2]-transform[2, 3])
             if not (.75*side <= min(w, h) and max(w, h) <= 1.85*side):
                 continue
             if bx == 0 or by == 0 or bx+w == dark.shape[1] or by+h == dark.shape[0]:
                 continue
-            if cv2.contourArea(contour) < .62*w*h:
+            # A rotated square seen from above can fill just half of its
+            # axis-aligned bounds. Require a solid convex silhouette instead.
+            size = cv2.contourArea(contour)
+            if wide and (size < .48*w*h or size < .90*cv2.contourArea(cv2.convexHull(contour))):
+                continue
+            if not wide and size < .62*w*h:
                 continue
             region = np.zeros((h, w), np.uint8)
             cv2.drawContours(region, [contour-(bx, by)], -1, 1, cv2.FILLED)

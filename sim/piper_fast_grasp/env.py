@@ -69,6 +69,7 @@ class FastGraspEnv(gym.Env):
         self.table = m.geom('grasp_table').id
         box_adr = m.joint('box_free').qposadr[0]
         self.layout_center = m.qpos0[box_adr:box_adr+2].copy()
+        self.layout_half_span = np.array([.025, .045]) if start == 'home' else np.array([.012, .012])
         self.xy_min = self.layout_center - [.15, .17]
         self.xy_max = self.layout_center + [.16, .17]
         home_id = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_NUMERIC, 'home_joints')
@@ -137,7 +138,7 @@ class FastGraspEnv(gym.Env):
                 raise ValueError('Expected finite box x, y and yaw')
             q[:2], yaw = pose[:2], pose[2]
         else:
-            spread = np.array([.025, .045]) if self.start == 'home' else np.array([.012, .012])
+            spread = self.layout_half_span
             scale = (options or {}).get("layout_scale", 1.)
             q[:2] = self.layout_center + scale*self.np_random.uniform(-spread, spread)
             yaw = scale*self.np_random.uniform(-np.pi/4, np.pi/4)

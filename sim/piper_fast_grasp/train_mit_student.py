@@ -1,5 +1,6 @@
 """Train from fresh MIT demonstrations, aggregate learner states and audit frozen models."""
 import argparse
+from collections import deque
 from concurrent.futures import ProcessPoolExecutor
 import json
 import multiprocessing as mp
@@ -20,6 +21,7 @@ from .timed_eval import timings
 
 class Plant(SteadyCubeEnv):
     gravity_compensated = True
+    jaw_delay = 0
     episode_steps = MAX_STEPS
 
     def __init__(self, control_hz=DEFAULT_HZ, scene_name=DEFAULT_SCENE, *, gripper_config=None):
@@ -33,6 +35,7 @@ class Plant(SteadyCubeEnv):
         self.metadata = dict(self.metadata, render_fps=self.control_hz)
 
     def reset(self, *, seed=None, options=None):
+        self.jaw_queue = deque([.076]*self.jaw_delay)
         self.samples = []
         self.close_s = None
         self.top_touch = False
@@ -82,10 +85,22 @@ class Plant(SteadyCubeEnv):
             self.done = term = True
         return obs, reward, term, trunc, info
 
+    def jaw_goal(self):
+        if self.jaw_delay:
+            self.jaw_queue.append(self.target[7])
+            return self.jaw_queue.popleft()/2
+        return self.target[7]/2
+
+    def delayed_gripper(self, tau_ms=78, delay_steps=2):
+        """Approximate the Dec 14 free-closing transient, not a force calibration."""
+        self.jaw_delay = delay_steps
+        gains = self.model.actuator_gainprm[self.jaws, 0]
+        self.model.actuator_biasprm[self.jaws, 2] = -gains*tau_ms/1000
+
     def _action_goal(self, action):
         # Hold the acknowledged IK target without extrapolating q.
         self.reference.qpos[self.qa] = self.target[:7]
-        return self.target[7]/2
+        return self.jaw_goal()
 
 
 def complete(row):

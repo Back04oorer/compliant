@@ -101,6 +101,40 @@ def test_topcam_checkpoint_selects_geometry_and_rejects_other_scene(ppo, tmp_pat
         mit.load(path)
 
 
+def test_wide_cli_reaches_both_samplers(ppo, tmp_path, monkeypatch):
+    import json
+    import sys
+    from contextlib import nullcontext
+
+    fit, gripper = tmp_path/'fit.json', tmp_path/'jaw.json'
+    fit.write_text(json.dumps(dict(parameters=dict(kp=[150]*7, kv=[16]*7, armature=[.15]*7,
+                                                   frictionloss=[.1]*7, delay_ms=0.))))
+    gripper.write_text('{"simulated_amplitude": 10}')
+    monkeypatch.setattr(ppo.Plant, 'gripper_config', gripper)
+    monkeypatch.setattr(ppo, 'FIT_SHA256', ppo.digest(fit))
+    monkeypatch.setattr(sys, 'argv', ['mit_ppo', '--scene', ppo.TOPCAM_SCENE, '--control-hz', '100',
+                                      '--wide', '--mix-stress', '--output', str(tmp_path/'job'),
+                                      '--fit', str(fit), '--gripper', str(gripper)])
+
+    def pool(workers, *, initializer, initargs, mp_context):
+        initializer(*initargs)
+        return nullcontext()
+
+    monkeypatch.setattr(ppo, 'ProcessPoolExecutor', pool)
+    monkeypatch.setattr(ppo, 'train', lambda *args: None)
+    monkeypatch.setattr(ppo, 'record_run', lambda *args: nullcontext())
+    ppo.main()
+    for env in (ppo.env, ppo.stress_env):
+        assert env.wide
+        np.testing.assert_allclose(env.layout_half_span, [.15, .15])
+        offsets = []
+        for seed in range(12):
+            env.reset(seed=seed, options={'layout_scale': 1.})
+            offsets.append(env.initial_box_xy_yaw[:2] - env.layout_center)
+        assert (np.ptp(offsets, axis=0) > .18).all()
+    assert ppo.env.jaw_delay == 0 and ppo.stress_env.jaw_delay == 2
+
+
 def test_topcam_mit_gravity_and_descent(ppo, tmp_path, monkeypatch):
     from sim.piper_fast_grasp import mit_student as mit
     from types import SimpleNamespace

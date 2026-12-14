@@ -526,7 +526,7 @@ if __name__ == "__main__":
     parser.add_argument("--check-mask", type=Path, help="只读检查：用指定轮廓初始化，打印一帧动作后退出")
     parser.add_argument("--after-homing", action="store_true", help="目标跟踪就绪后自动连接本次部署驱动")
     parser.add_argument("--mit-sysid", action="store_true", help="使用单独训练的 MIT Student")
-    parser.add_argument("--topcam", choices=("student", "04", "06"))
+    parser.add_argument("--topcam", choices=("student", "wide", "04", "06"))
     parser.add_argument("--offline", action="store_true")
     try:
         args = parser.parse_args()

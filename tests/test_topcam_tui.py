@@ -58,6 +58,22 @@ def test_topcam_readonly_and_failure_return_to_menu(menu):
                      "student none topcam preview student", "old deploy"]
 
 
+def test_wide_is_explicit_and_does_not_replace_default(menu, tmp_path):
+    wide = tmp_path/"outputs/topcam_fp_wide_20261214_100hz"
+    executable(wide/"scripts/student_right", 'echo "wide $*" >> "$EVENTS"')
+    (wide/"topcam.sha256").touch()
+    text, calls = menu("9\nw\n0\n2\n3\n4\nW\n0\nw\nb\n9\n0\nq\n")
+    assert '30 × 30 cm' in text
+    assert calls == ["wide topcam offline wide", "wide topcam check wide",
+                     "wide topcam preview wide", "wide topcam deploy wide",
+                     "student none topcam offline student", "student none topcam offline student"]
+
+
+def test_missing_wide_deployment_never_starts_another_policy(menu):
+    text, calls = menu("9\nw\n4\nb\n5\nq\n")
+    assert '未找到完整' in text and calls == ['old deploy']
+
+
 def test_topcam_log_return_reuses_driver_and_quit_reaps_it(menu):
     text, calls = menu("9\n1\nb2\n1\nb4\nb\n2\n1\nb\nq\n")
     assert "本窗口已启动另一版" in text

@@ -76,7 +76,7 @@ class PolicyJS:
         if not state.ready or max(map(abs, state.qd)) > .1:
             raise ValueError("需要静止的 MIT 保持反馈")
         self.jaw_step = .16/control_hz
-        self.fast_close = self.mit and control_hz == 100 and os.environ.get("BRIAN_STUDENT_TOPCAM") == "student"
+        self.fast_close = self.mit and control_hz == 100 and os.environ.get("BRIAN_STUDENT_TOPCAM") in ("student", "wide")
         self.mode = "direct_mit" if self.mit else ("timed_js" if self.timed else "js")
         seed = [*state.q, state.width]
         if self.timed and self.paused_target is not None:

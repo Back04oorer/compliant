@@ -10,7 +10,7 @@ import mujoco
 import numpy as np
 
 from .foundation_pose import BoxTracker, policy_pose
-from .mit_student import FIT_SHA256, TOPCAM_SCENE, digest
+from .mit_student import FIT_SHA256, TOPCAM_SCENE, digest, wide_workspace
 from .mit_tracking import check_tracking, jaw_center_at, motion_seed, predict_seed
 from .run_record import write_json
 from .train_mit_student import Plant
@@ -42,7 +42,7 @@ class TopCamTracker(BoxTracker):
         self.transform = self.world_from_camera()
         intr = SimpleNamespace(fx=self.K[0, 0], fy=self.K[1, 1], ppx=self.K[0, 2], ppy=self.K[1, 2])
         self.area = TrainingWorkspace(self.transform, np.r_[env.layout_center, env.surface+.020],
-                                      np.array([.050, .090]), intr)
+                                      2*env.layout_half_span, intr)
         self.search = BlackCubeSearch(self.area, self.K)
         self.depth_support = depth_support
         logging.disable(logging.INFO)
@@ -77,9 +77,11 @@ class TopCamTracker(BoxTracker):
         return dict(estimate=pose.tolist(), register_ms=registration, track_ms=tracking)
 
 
-def capture(directory):
+def capture(directory, *, wide=False):
     directory.mkdir(parents=True, exist_ok=True)
     env = plant()
+    if wide:
+        wide_workspace(env)
     env.reset(seed=0)
     with mujoco.Renderer(env.model, height=480, width=640) as renderer:
         tracker = TopCamTracker(env, renderer, directory)
@@ -88,7 +90,8 @@ def capture(directory):
             records = []
             if path.exists():
                 saved = json.loads(path.read_text())
-                if saved['scene'] != digest(env.scene) or saved['mujoco'] != mujoco.__version__:
+                if (saved['scene'] != digest(env.scene) or saved['mujoco'] != mujoco.__version__
+                        or saved.get('wide', False) != wide):
                     raise ValueError('Changed capture configuration')
                 records = saved['records']
                 if [r['seed'] for r in records] != list(range(start, start+len(records))):
@@ -102,7 +105,7 @@ def capture(directory):
                     row['failure'] = str(error)
                 records.append(row)
                 if len(records) % 16 == 0 or len(records) == count:
-                    write_json(path, dict(scene=digest(env.scene), mujoco=mujoco.__version__, records=records))
+                    write_json(path, dict(scene=digest(env.scene), mujoco=mujoco.__version__, wide=wide, records=records))
                     print(split, len(records), 'registered', sum('estimate' in r for r in records), flush=True)
 
 
@@ -120,7 +123,7 @@ def tracking_summary(rows):
                 median_measured_s=float(np.median([row['measured_s'] for row in good])) if good else None)
 
 
-def evaluate(directory, checkpoint, count, *, predict=False, residual=False, split='test'):
+def evaluate(directory, checkpoint, count, *, predict=False, residual=False, split='test', delayed=False):
     from .mit_student import MitStudent, load
     from .mit_trial_eval import trial_episode
     from .timed_eval import timings
@@ -131,10 +134,13 @@ def evaluate(directory, checkpoint, count, *, predict=False, residual=False, spl
         raise ValueError('Choose a prefix of the held-out set')
     directory.mkdir(parents=True, exist_ok=True)
     env = plant()
+    if delayed:
+        env.delayed_gripper()
     env.reset(seed=0)
     ctrl = MitStudent(load(checkpoint), env)
     report = dict(checkpoint=digest(checkpoint), scene=digest(env.scene), mujoco=mujoco.__version__,
-                  predict=predict, residual=residual, split=split, rows=[])
+                  predict=predict, residual=residual, split=split, delayed=delayed,
+                  span_m=(2*env.layout_half_span).tolist(), rows=[])
     with mujoco.Renderer(env.model, height=480, width=640) as renderer:
         tracker = TopCamTracker(env, renderer, directory)
         for seed in range(first, first+count):
@@ -168,7 +174,7 @@ def evaluate(directory, checkpoint, count, *, predict=False, residual=False, spl
                 return pose
 
             row = trial_episode(env, ctrl, dict(seed=seed), camera=camera)
-            row.update(table=env.table_touch, top=env.top_touch, frames=frames,
+            row.update(table=env.table_touch, top=env.top_touch, layout=env.initial_box_xy_yaw, frames=frames,
                        lift=timings(env)['first_20cm_s'] if env.samples else None)
             report['rows'].append(row)
             report['summary'] = tracking_summary(report['rows'])
@@ -184,11 +190,13 @@ if __name__ == '__main__':
     parser.add_argument('--residual', action='store_true', help='Check jumps relative to predicted jaw motion')
     parser.add_argument('--split', choices=('validation', 'test', 'fresh'), default='test')
     parser.add_argument('--count', type=int)
+    parser.add_argument('--wide', action='store_true', help='Capture a 30 cm square (evaluation reads the checkpoint)')
+    parser.add_argument('--delayed', action='store_true', help='Test the estimated 78 ms gripper response + 20 ms delay')
     args = parser.parse_args()
     if args.evaluate:
         if args.residual and not args.predict:
             parser.error('--residual needs --predict')
         evaluate(args.directory, args.evaluate, args.count, predict=args.predict,
-                 residual=args.residual, split=args.split)
+                 residual=args.residual, split=args.split, delayed=args.delayed)
     else:
-        capture(args.directory)
+        capture(args.directory, wide=args.wide)

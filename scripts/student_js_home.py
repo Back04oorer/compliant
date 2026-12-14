@@ -175,11 +175,13 @@ def check_return_path(path, state, seed, travel_width=TRAINING_WIDTH):
 
 
 def prepare_start(read, connect, *, execute, confirmed=False, report=print, scene_path=None,
-                  return_stop=None):
+                  return_stop=None, wide=False):
     # Only the in-window R command releases a possible load before moving.
     returning = return_stop is not None
     travel_width = MAX_WIDTH if returning else TRAINING_WIDTH
     scene = {} if scene_path is None else dict(scene_path=scene_path)
+    if wide:
+        scene["wide"] = True
     path = StartPath(**scene)
     check_limits(path.goal, "训练起始目标")
     initial = read()

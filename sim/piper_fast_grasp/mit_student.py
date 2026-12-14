@@ -22,6 +22,16 @@ MAX_STEPS = TRIAL_SECONDS*DEFAULT_HZ
 FEATURES = 12
 DEFAULT_SCENE = "d435-right-cube"
 MIT_SCENES = {DEFAULT_SCENE: D435_CUBE, TOPCAM_SCENE: D435_20261214}
+WIDE_SPAN = .30
+
+
+def wide_workspace(env):
+    """Expand reset locations and leave room for drift outside the reset square."""
+    if env.scene_name != TOPCAM_SCENE or env.control_hz != 100:
+        raise ValueError("30 cm 工作区仅用于 TopCam 100 Hz")
+    env.layout_half_span = np.full(2, WIDE_SPAN/2)
+    env.xy_min = env.layout_center - env.layout_half_span - .045
+    env.xy_max = env.layout_center + env.layout_half_span + .045
 
 
 def checked_hz(hz):
@@ -51,8 +61,10 @@ def load(path=CHECKPOINT):
     actor = network()
     actor.scene_name = scene_name
     actor.control_hz = checked_hz(saved.get("control_hz", DEFAULT_HZ))
-    # Only the deployed distilled Student uses the measured closing response.
-    actor.fast_close = scene_name == TOPCAM_SCENE and actor.control_hz == 100 and digest(path) == TOPCAM_STUDENT_SHA256
+    # Wide training shares the closing lead with the pinned narrow Student.
+    actor.wide = saved.get("workspace_m") == WIDE_SPAN
+    actor.fast_close = actor.wide or (scene_name == TOPCAM_SCENE and actor.control_hz == 100
+                                     and digest(Path(path)) == TOPCAM_STUDENT_SHA256)
     actor.load_state_dict(saved["actor"])
     if not all(torch.isfinite(p).all() for p in actor.parameters()):
         raise ValueError("MIT Student 权重无效")
@@ -177,9 +189,13 @@ class MitStudent(StudentChecks):
         if env is not None and getattr(env, "scene_name", DEFAULT_SCENE) != self.scene_name:
             raise ValueError("MIT 策略与仿真场景不一致")
         self.env = env if env is not None else VerticalLift20Env(scene=MIT_SCENES[self.scene_name])
+        if env is None:
+            self.env.scene_name = self.scene_name
         self.center = None if self.scene_name == DEFAULT_SCENE else self.env.layout_center
         self.fast_close = getattr(actor, "fast_close", False)
         self.env.control_hz = self.control_hz
+        if getattr(actor, "wide", False):
+            wide_workspace(self.env)
         self.progress = None
 
     def observe(self, state, pose):

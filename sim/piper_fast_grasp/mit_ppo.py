@@ -15,7 +15,7 @@ import torch
 from torch import nn
 
 from .mit_student import (DEFAULT_SCENE, MIT_SCENES, DEFAULT_HZ, FEATURES, FIT_SHA256, PROFILE,
-                          TRIAL_SECONDS, URDF, MitStudent, digest, load, network)
+                          TRIAL_SECONDS, URDF, MitStudent, TOPCAM_SCENE, WIDE_SPAN, digest, load, network, wide_workspace)
 from .run_record import record_run, write_json, write_status
 from .student_trial import mit_waypoint
 from .train_mit_student import Plant, StressPlant, physical_weights
@@ -58,7 +58,7 @@ class Sampler(Plant):
     def step(self, action):
         d, m, s = self.data, self.model, self.metrics
         self._advance((m._address, d._address, self.ids.ctypes.data, s.ctypes.data,
-                       self.target[7]/2, self.start_z))
+                       self.jaw_goal(), self.start_z))
         if not np.isfinite(d.qpos).all() or any(w.number for w in d.warning):
             raise RuntimeError('Unstable dynamics')
         self.steps += 1
@@ -99,7 +99,7 @@ class StressSampler(Sampler, StressPlant):
 
 
 def initialize(gripper, fit, library=None, control_hz=DEFAULT_HZ, scene_name=DEFAULT_SCENE,
-               pad_reward=False, mix_stress=False):
+               pad_reward=False, mix_stress=False, wide=False):
     global env, stress_env
     Plant.gripper_config = gripper
 
@@ -107,6 +107,11 @@ def initialize(gripper, fit, library=None, control_hz=DEFAULT_HZ, scene_name=DEF
         e = sampler(library, control_hz, scene_name) if library else plant(control_hz, scene_name)
         e.apply_arm_fit(fit)
         e.pad_reward = pad_reward
+        e.wide = wide
+        if wide:
+            wide_workspace(e)
+            if plant is StressPlant:
+                e.delayed_gripper()
         return e
 
     env = make(Plant, Sampler)
@@ -213,7 +218,7 @@ def episode(job, stress=False):
             failed = True
             r = -2.
         else:
-            e.target = mit_waypoint(desired, e.target, state, e.period)
+            e.target = mit_waypoint(desired, e.target, state, e.period, fast_close=e.wide)
             if validation:
                 state.qd = e.data.qvel[e.dofs]
                 try:
@@ -320,10 +325,10 @@ def save(path, payload):
     tmp.replace(path)
 
 
-def export(actor, steps, control_hz=DEFAULT_HZ, scene_name=DEFAULT_SCENE):
+def export(actor, steps, control_hz=DEFAULT_HZ, scene_name=DEFAULT_SCENE, wide=False):
     return dict(profile=PROFILE, fit_sha256=FIT_SHA256, scene=digest(MIT_SCENES[scene_name]),
                 scene_name=scene_name, urdf=digest(URDF), gravity_compensated=True,
-                algorithm='PPO', steps=steps, control_hz=control_hz,
+                algorithm='PPO', steps=steps, control_hz=control_hz, workspace_m=WIDE_SPAN if wide else None,
                 actor=physical_weights(actor, torch.tensor(UNITS)))
 
 
@@ -342,9 +347,16 @@ def ppo_actor(path, scene_name=None):
 
 def train(pool, cfg, out):
     torch.manual_seed(cfg['seed'])
+    wide = cfg.get('wide', False)
     precision = cfg['refine_ppo'] is not None
     if precision:
         actor = ppo_actor(cfg['refine_ppo'], cfg['scene'])
+        if actor.wide and not wide:
+            raise ValueError('Refining a wide checkpoint requires --wide')
+        if wide and not actor.wide:
+            # Transfer the old prior on absolute box XY without saturating tanh.
+            with torch.no_grad():
+                actor[0].weight[:, -2:] *= torch.tensor([.05, .09])/WIDE_SPAN
     else:
         actor = network()
         nn.init.orthogonal_(actor[-1].weight, gain=.02)
@@ -355,7 +367,7 @@ def train(pool, cfg, out):
     vopt = torch.optim.Adam(critic.parameters(), lr=.002)
     steps = iteration = 0
     best = None
-    save(out/'initial.pt', export(actor, 0, cfg['control_hz'], cfg['scene']))
+    save(out/'initial.pt', export(actor, 0, cfg['control_hz'], cfg['scene'], wide))
     start = monotonic()
     while steps < cfg['steps']:
         fraction = steps/cfg['steps']
@@ -366,6 +378,8 @@ def train(pool, cfg, out):
         if precision:
             start_std = cfg['refine_std']
             std, spread, weight = start_std-(start_std-.03)*fraction, 1., 1.
+            if wide and not actor.wide:
+                spread = min(1., .32 + 1.5*fraction)
         sigma = (np.asarray(NOISE)*std).astype(np.float32)
         opt.param_groups[0]['lr'] = cfg['lr']*std
         jobs = [(cfg['seed']*100000 + iteration*cfg['episodes']+i, weights, sigma,
@@ -405,7 +419,7 @@ def train(pool, cfg, out):
                 f.write(json.dumps(val)+'\n')
             if best is None or selection > best:
                 best = selection
-                save(out/'student.pt', export(actor, steps, cfg['control_hz'], cfg['scene']))
+                save(out/'student.pt', export(actor, steps, cfg['control_hz'], cfg['scene'], wide))
                 write_json(out/'selection.json', val)
             save(out/'latest.pt', dict(actor=actor.state_dict(), critic=critic.state_dict(),
                                        optimizer=opt.state_dict(), value_optimizer=vopt.state_dict(),
@@ -422,6 +436,7 @@ def main():
     parser.add_argument('--refine-std', type=float, default=.13,
                         help='Initial exploration scale during refinement, annealed to 0.03')
     parser.add_argument('--pad-reward', action='store_true', help='Shape the grasp offset on the 40 mm cube')
+    parser.add_argument('--wide', action='store_true', help='TopCam 30 cm square, fast closing and delayed stress jaw')
     parser.add_argument('--mix-stress', action='store_true',
                         help='Alternate nominal and perturbed episodes and validate both on the same layouts')
     parser.add_argument('--fit', type=Path, default=Path('outputs/mit_sysid/next_20261214_121443/fit.json'))
@@ -438,6 +453,8 @@ def main():
     parser.add_argument('--validation', type=int, default=12)
     parser.add_argument('--steps', type=int, default=2400000)
     args = parser.parse_args()
+    if args.wide and (args.scene != TOPCAM_SCENE or args.control_hz != 100):
+        parser.error('--wide requires the TopCam scene and 100 Hz')
     if args.horizon is None:
         args.horizon = round(2.88*args.control_hz)
     if not .03 <= args.refine_std <= 1.:
@@ -464,7 +481,7 @@ def main():
         with ProcessPoolExecutor(args.workers, initializer=initialize, mp_context=mp.get_context('fork'),
                                  initargs=(args.gripper, json.loads(args.fit.read_text())['parameters'],
                                            args.library, args.control_hz, args.scene, args.pad_reward,
-                                           args.mix_stress)) as pool:
+                                           args.mix_stress, args.wide)) as pool:
             train(pool, cfg, args.output)
 
 

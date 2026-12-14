@@ -68,7 +68,7 @@ def validate(target, observed_at, feedback, *, recovery_origin=None, wrist_home=
         elif not direct_mit and gap > (TIMED_ARM_GAP if timed else .024):
             raise ValueError("关节目标偏离最新反馈")
     gap = TIMED_WIDTH_GAP if timed else .004
-    if direct_mit and os.environ.get("BRIAN_STUDENT_TOPCAM") == "student":
+    if direct_mit and os.environ.get("BRIAN_STUDENT_TOPCAM") in ("student", "wide"):
         from sim.piper_fast_grasp.student_trial import jaw_gap_limit
         gap = jaw_gap_limit(target[7], feedback.width, fast_close=True, normal=gap)
     if not 0 <= target[7] <= .1 or abs(target[7]-feedback.width) > gap:
@@ -343,7 +343,8 @@ def run(node, output):
         # Regular js/mit receipts on the same mux route. Use 3% JS feedback
         # during homing, separately from the live 100% timed policy stream.
         return prepare_start(lambda: snapshot(interface), lambda: send, execute=True,
-                             scene_path=TOPCAM_SCENE, return_stop=stopped)
+                             scene_path=TOPCAM_SCENE, return_stop=stopped,
+                             wide=os.environ.get("BRIAN_STUDENT_TOPCAM") == "wide")
 
     with LiveFeedback(interface, js_percent=100) as feedback:
         policy_pipe(feedback.read, publish, sys.stdin, output, return_home=return_home)
