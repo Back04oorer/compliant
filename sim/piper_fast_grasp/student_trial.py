@@ -256,12 +256,14 @@ class StudentTrial:
                 self.started = now
                 self.steps += 1
         else:
-            action, desired, _, inputs = self.frozen
+            action, desired, tips, inputs = self.frozen
         dt = min(now-self.last, self.period)
         if dt <= 0:
             return
         if self.mit:
             target = mit_waypoint(desired, self.ref, state, dt)
+            # MIT sends the predicted arm target directly. Only the jaw slews.
+            self.ctrl.check(state, pose, target, tips, self.area, self.anchor)
             velocity = (target-self.ref)/dt
         elif self.timed:
             travel = max(self.start_travel, np.max(np.abs(state.q-self.start_q)))
@@ -269,7 +271,8 @@ class StudentTrial:
             velocity = (target-self.ref)/dt
         else:
             target, velocity = slew(desired, self.ref, self.velocity, dt)
-        tips = self.ctrl.check_segment(state, pose, target, self.area, self.anchor)
+        if not self.mit:
+            tips = self.ctrl.check_segment(state, pose, target, self.area, self.anchor)
         action_id = self.steps + int(not batch_by_arrival)
         result = self.rpc("target", target=target.tolist(), image_time=stamp, phase=self.mode,
                           current_pose_time=self.last_cube_stamp, pose_held=held_pose,

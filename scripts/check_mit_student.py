@@ -60,7 +60,6 @@ def check_bridge(data, clock):
     import student_policy_bridge as bridge
     import student_right_bridge
     from student_feedback import Feedback
-    from student_start_pose import StartPath
 
     state = Feedback([], [], 0., 0., True, clock.now)
     receipts = []
@@ -84,7 +83,7 @@ def check_bridge(data, clock):
         assert receipts and receipts[-1] is msg and not receiver._student_js_requested
         assert [*receiver._target_joint_positions, receiver._target_gripper_opening] == list(target)
 
-    policy = bridge.PolicyJS(lambda: state, publish, StartPath(reserve_cube=False), lambda *a, **k: None)
+    policy = bridge.PolicyJS(lambda: state, publish, None, lambda *a, **k: None)
     with patch.object(bridge, 'time', clock), patch.object(student_right_bridge, 'time', clock):
         for index, (qpos, target) in enumerate(zip(data['qpos'], data['target'])):
             state.q = qpos[-9:-2].tolist()

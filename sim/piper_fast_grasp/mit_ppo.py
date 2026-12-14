@@ -175,17 +175,10 @@ def episode(job):
             r = -2.
         else:
             e.target = mit_waypoint(desired, e.target, state, e.period)
-            if precision:
-                # A nominal target can cross the table before the arm follows it.
-                invalid = any(e.table in c.geom and e.box not in c.geom for c in e.reference.contact)
-                if invalid:
-                    failed = blocked = True
-                    data.append((ctrl.features, actor.action, actor.mean, -8.))
-                    break
             if validation:
                 state.qd = e.data.qvel[e.dofs]
                 try:
-                    ctrl.check_segment(state, pose, e.target, None, anchor)
+                    ctrl.check(state, pose, e.target, tips, None, anchor)
                 except ValueError:
                     failed = blocked = True
                     data.append((ctrl.features, actor.action, actor.mean, -2.))

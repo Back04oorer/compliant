@@ -331,7 +331,10 @@ def run(check_mask=None, *, after_homing=False, mit=False):
                     result = None
                     if check_mask:
                         action, target, tips = ctrl.predict(state, frame.pose)
-                        ctrl.check_segment(state, frame.pose, target, area, None)
+                        if mit:
+                            ctrl.check(state, frame.pose, target, tips, area, None)
+                        else:
+                            ctrl.check_segment(state, frame.pose, target, area, None)
                         print("只读检查", dict(q_deg=np.degrees(state.q).tolist(), cube_m=frame.pose[:3].tolist(),
                                             action=action.tolist(), target=target.tolist()), flush=True)
                         return

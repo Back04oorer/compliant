@@ -11,7 +11,6 @@ from uuid import uuid4
 import numpy as np
 
 from piper_nero_teleop.student_receipt import TIMED_ARM_GAP, TIMED_WIDTH_GAP
-from student_start_pose import StartPath
 from student_joint_limits import check_limits
 
 
@@ -60,24 +59,27 @@ class PolicyJS:
     def enter(self, profile=None, control_hz=50):
         if self.active:
             raise ValueError("Student 已接入")
-        state = self.read()
-        check_limits(state.q)
-        if not state.ready or max(map(abs, state.qd)) > .1:
-            raise ValueError("需要静止的 MIT 保持反馈")
         if profile not in (None, "under2s_spatial_03", "open_first_followup", "mit_sysid_121443_v5"):
             raise ValueError("未知 Student 控制配置")
         self.timed = profile is not None
         self.mit = profile == "mit_sysid_121443_v5"
         if control_hz != 50 and not (self.mit and control_hz == 100):
             raise ValueError("策略控制频率不匹配")
+        if not self.mit and self.path is None:
+            from student_start_pose import StartPath
+            self.path = StartPath(reserve_cube=False)
+        state = self.read()
+        check_limits(state.q)
+        if not state.ready or max(map(abs, state.qd)) > .1:
+            raise ValueError("需要静止的 MIT 保持反馈")
         self.jaw_step = .16/control_hz
         self.mode = "direct_mit" if self.mit else ("timed_js" if self.timed else "js")
         seed = [*state.q, state.width]
         if self.timed and self.paused_target is not None:
             # Still require the previous hold to be within tracking bounds.
-            self.check_segment(state, self.paused_target)
+            self.check_target(state, self.paused_target)
             seed[7] = self.paused_target[7]
-            self.check_segment(state, seed)
+            self.check_target(state, seed)
         self.active = True  # Also clean up if a receipt is lost after transmission.
         self.last_command = None
         sent_at = time.monotonic()
@@ -100,7 +102,7 @@ class PolicyJS:
                 target, sent_at = self.last_command
                 if time.monotonic()-sent_at >= .35:  # follower JS watchdog interval
                     raise ValueError("末条策略指令已过期，不能用于暂停保持")
-                self.check_segment(state, target)
+                self.check_target(state, target)
             else:
                 target = [*state.q, state.width]
             sent_at = time.monotonic()
@@ -117,7 +119,7 @@ class PolicyJS:
                 print(f"MIT 保持已确认，沿用末条七轴目标，夹爪目标 {1000*target[7]:.2f} mm，"
                       f"反馈 {1000*held.width:.2f} mm。", file=sys.stderr, flush=True)
 
-    def check_segment(self, state, target):
+    def check_target(self, state, target):
         target = np.asarray(target, dtype=float)
         jaw_gap = TIMED_WIDTH_GAP if self.timed else .0025
         if target.shape != (8,) or not np.isfinite(target).all():
@@ -135,7 +137,7 @@ class PolicyJS:
             if errors[axis] > arm_gap:
                 raise ValueError(f"策略目标超出最新反馈的小步范围：J{axis+1} 差 {errors[axis]:.4f} rad"
                                  f"（上限 {arm_gap:.4f}）")
-        self.path.sweep(np.array(state.q), target[:7], state.width, target[7], collision_only=self.mit)
+            self.path.sweep(np.array(state.q), target[:7], state.width, target[7])
 
     def target(self, request):
         state = self.read()
@@ -145,7 +147,7 @@ class PolicyJS:
             raise ValueError("MIT 策略指令中断")
         target = list(request["target"])
         try:
-            self.check_segment(state, target)
+            self.check_target(state, target)
         except ValueError as exc:
             self.record("target_rejected", reason=str(exc), feedback=asdict(state), **request)
             raise
@@ -165,7 +167,7 @@ class PolicyJS:
 def policy_pipe(read, publish, source, output):
     root = Path(__file__).resolve().parents[1]/"runs/student_js"
     with trial_log(root) as record:
-        policy = PolicyJS(read, publish, StartPath(reserve_cube=False), record)
+        policy = PolicyJS(read, publish, None, record)
         print("READY", file=output, flush=True)
         try:
             for line in source:

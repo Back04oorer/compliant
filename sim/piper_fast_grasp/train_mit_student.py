@@ -184,10 +184,10 @@ def simulate(job):
         if anchor is None:
             anchor = pose.copy()
         try:
-            action, desired, _ = controller.predict(state, pose)
+            action, desired, tips = controller.predict(state, pose)
             target = mit_waypoint(desired, env.target, state, env.period)
             if not collect:
-                controller.check_segment(state, pose, target, None, anchor)
+                controller.check(state, pose, target, tips, None, anchor)
             arm_error = float(max(abs(target[:7]-state.q)))
             width_error = float(abs(target[7]-state.width))
             if (width_error > .008 or not 0 <= target[7] <= .100

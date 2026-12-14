@@ -10,7 +10,7 @@ from torch import nn
 
 from .env import VerticalLift20Env
 from .model import D435_CUBE, URDF
-from .student_guard import StudentGuard
+from .student_guard import StudentChecks
 
 PROFILE = "mit_sysid_121443_v5"
 CHECKPOINT = Path(__file__).resolve().parents[2]/"outputs/pose_student"/PROFILE/"student.pt"
@@ -75,6 +75,15 @@ def observation(progress, pose, tip, axes, width, surface, j6, control_hz=DEFAUL
     return features.astype(np.float32), Progress(p.xy, p.yaw, tip, minimum)
 
 
+def tip_kinematics(env):
+    """Update the IK site and Jacobian inputs without running contact detection."""
+    m, r, tip = env.model, env.reference, env.tip
+    mujoco.mj_kinematics(m, r)
+    mujoco.mj_comPos(m, r)
+    mujoco.mj_local2Global(r, r.site_xpos[tip], r.site_xmat[tip], m.site_pos[tip], m.site_quat[tip],
+                           m.site_bodyid[tip], m.site_sameframe[tip])
+
+
 def ik(env, q, width, action):
     """Damped measured-state IK. Its position target is sent without a Kv/Kp lead."""
     m, r = env.model, env.reference
@@ -124,11 +133,10 @@ def ik(env, q, width, action):
         diff[4:] = np.linalg.solve(jac[3:, 4:], delta[3:]-jac[3:, :4] @ diff[:4])
         diff = limit(diff)
     if height < .080:
-        # Lowest corners are 9 mm below the tip. Leave >10 mm for the
-        # independent full-mesh swept-volume check in the ROS bridge.
+        # Keep the trained IK's low-height correction for tilted fingers.
         for _ in range(3):
             r.qpos[env.qa] = q+diff
-            mujoco.mj_forward(m, r)
+            tip_kinematics(env)
             axes = r.site_xmat[env.tip].reshape(3, 3)
             low = (r.site_xpos[env.tip, 2]-env.surface
                    - .0101*abs(axes[2, 0]) - (width/2+.0071)*abs(axes[2, 1]))
@@ -139,7 +147,7 @@ def ik(env, q, width, action):
     return q+diff
 
 
-class MitStudent(StudentGuard):
+class MitStudent(StudentChecks):
     profile = PROFILE
     timed = policy_holds = mit = True
     max_steps = MAX_STEPS
@@ -165,7 +173,7 @@ class MitStudent(StudentGuard):
         ref.qpos[env.qa] = q
         ref.qpos[env.fingers] = [width/2, -width/2]
         ref.joint("box_free").qpos[:] = pose
-        mujoco.mj_forward(env.model, ref)
+        tip_kinematics(env)
         tip = ref.site_xpos[env.tip].copy()
         axes = ref.site_xmat[env.tip].reshape(3, 3)
         self.features, self.pending = observation(self.progress, pose, tip, axes, width, env.surface, q[5],
@@ -183,7 +191,7 @@ class MitStudent(StudentGuard):
         opening = .05*(action[4]+1.)
         target = np.r_[ik(env, q, width, action), opening]
         ref.qpos[env.qa] = target[:7]
-        mujoco.mj_forward(env.model, ref)
+        tip_kinematics(env)
         return action, target, np.stack((tip, ref.site_xpos[env.tip]))
 
     def accept(self):

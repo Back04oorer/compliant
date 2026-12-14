@@ -5,7 +5,9 @@ import numpy as np
 from .measured_control import LIFT_HEIGHT
 
 
-class StudentGuard:
+class StudentChecks:
+    """Observation, task and joint bounds shared by MIT and JS."""
+
     def check(self, state, pose, target, tips, area, anchor):
         for tip in np.atleast_2d(tips):
             lateral = np.linalg.norm(tip[:2] - pose[:2])
@@ -30,13 +32,20 @@ class StudentGuard:
         lo, hi = self.env.limits
         if np.any(np.minimum(q, target[:7]) < lo) or np.any(np.maximum(q, target[:7]) > hi):
             raise ValueError("关节超出模型限位")
+        if not np.isfinite(state.qd).all():
+            raise ValueError("关节速度反馈无效")
+
+
+class StudentGuard(StudentChecks):
+    """JS additionally checks contacts along its interpolated waypoints."""
+
+    def check(self, state, pose, target, tips, area, anchor):
+        super().check(state, pose, target, tips, area, anchor)
         for contact in self.env.reference.contact:
             pair = {contact.geom1, contact.geom2}
             if self.env.table in pair and self.env.box not in pair:
                 raise ValueError("预计机器人几何体接触桌面")
-        if not np.isfinite(state.qd).all():
-            raise ValueError("关节速度反馈无效")
-        if not getattr(self, "mit", False) and max(map(abs, state.qd)) > (self.env.joint_speed if self.timed else .55):
+        if max(map(abs, state.qd)) > (self.env.joint_speed if self.timed else .55):
             raise ValueError("关节速度过高")
 
     def check_segment(self, state, pose, target, area, anchor):

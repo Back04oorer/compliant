@@ -58,6 +58,45 @@ def test_actor_can_close_and_descend_together_then_lift_immediately(runtime):
     assert tips[1, 2]-tips[0, 2] > .025
 
 
+def test_mit_kinematics_matches_full_forward(runtime):
+    mj = runtime.mujoco
+    env = runtime.MitStudent(None).env
+    model, ref = env.model, env.reference
+    full = mj.MjData(model)
+
+    def jacobian(data):
+        jac = np.zeros((6, model.nv))
+        mj.mj_jacSite(model, data, jac[:3], jac[3:], env.tip)
+        return jac
+
+    for q in (env.start_joints, env.start_joints+np.linspace(-.1, .1, 7)):
+        ref.qpos[env.qa] = q
+        full.qpos[:] = ref.qpos
+        mj.mj_forward(model, full)
+        runtime.tip_kinematics(env)
+        np.testing.assert_array_equal(ref.site_xpos[env.tip], full.site_xpos[env.tip])
+        np.testing.assert_array_equal(ref.site_xmat[env.tip], full.site_xmat[env.tip])
+        np.testing.assert_array_equal(jacobian(ref), jacobian(full))
+
+
+def test_only_js_uses_predicted_table_contacts(runtime):
+    from sim.piper_fast_grasp.student_guard import StudentGuard
+    contact = SimpleNamespace(geom1=1, geom2=3)
+    env = SimpleNamespace(reference=SimpleNamespace(contact=[contact]), table=1, box=2,
+                          limits=(-np.ones(7), np.ones(7)), control_hz=100)
+    ctrl = runtime.MitStudent(None, env)
+    state = SimpleNamespace(q=np.zeros(7), qd=np.zeros(7))
+    args = (state, np.zeros(7), np.zeros(8), np.zeros((2, 3)), None, np.zeros(7))
+    ctrl.check(*args)
+    js = StudentGuard()
+    js.env, js.policy_holds, js.timed = env, True, False
+    with pytest.raises(ValueError, match='接触桌面'):
+        js.check(*args)
+    state.qd[0] = np.nan
+    with pytest.raises(ValueError, match='速度反馈无效'):
+        ctrl.check(*args)
+
+
 def test_v5_rejects_old_four_axis_actor(runtime):
     import torch
     ctrl = runtime.MitStudent(lambda _: torch.zeros(4))
@@ -102,6 +141,7 @@ def test_mit_no_js_no_advance_without_ack(runtime, monkeypatch, hz):
     actor.control_hz = hz
     ctrl = m.MitStudent(actor)
     assert ctrl.max_steps == 9*hz
+    monkeypatch.setattr(m.mujoco, 'mj_forward', lambda *args: pytest.fail('MIT only needs kinematics'))
     env = ctrl.env
     clock = SimpleNamespace(now=1.)
     clock.monotonic = lambda: clock.now
@@ -155,7 +195,7 @@ def test_direct_ik_from_rest_and_while_tracking():
 
 @pytest.fixture
 def bridge(monkeypatch):
-    pytest.importorskip('pinocchio')
+    pytest.importorskip('pyAgxArm')
     root = Path(__file__).resolve().parents[1]
     for folder in ('scripts', 'dual_arm_teleop/scripts'):
         monkeypatch.syspath_prepend(str(root/folder))
@@ -177,6 +217,7 @@ def test_bridge_mit_only_and_hold(bridge):
     assert [call.kwargs['mode'] for call in pub.call_args_list] == ['direct_mit']*3
     assert pub.call_args.args[0] == target
     session.enter('mit_sysid_121443_v5')
+    session.path.sweep.assert_not_called()
     state.ready, state.js_ready = False, True
     with pytest.raises(ValueError, match='模式'):
         session.target(dict(target=target, image_time=1.))
@@ -195,19 +236,29 @@ def test_bridge_100hz_jaw_step(bridge):
     assert pub.call_count == 4
 
 
-def test_direct_mit_sweep_keeps_wrist_clearance_and_sampling(bridge):
+def test_bridge_sweeps_only_js(bridge):
+    session, state, pub = bridge
+    session.target(dict(target=[*state.q, state.width], image_time=1.))
+    session.hold()
+    session.path.sweep.assert_not_called()
+    state.js_ready = True
+    session.enter()
+    session.target(dict(target=[*state.q, state.width], image_time=1.))
+    session.path.sweep.assert_called_once()
+
+
+def test_js_and_homing_sweep_keeps_wrist_clearance(bridge):
+    pytest.importorskip('pinocchio')
     from student_start_pose import StartPath
     path = StartPath(reserve_cube=False)
     a, b, c = (path.goal.copy() for _ in range(3))
     a[5:], b[5:], c[5:] = [.65, 1.4], [.8, 1.45], [.92, 1.5]
-    samples = path.sweep(a, b, .076)
-    assert path.sweep(a, b, .076, collision_only=True) == samples
-    for collision_only in (False, True):
-        with pytest.raises(ValueError, match='link5_0 / flange_link_0'):
-            path.sweep(b, c, .076, collision_only=collision_only)
+    assert path.sweep(a, b, .076) > 1
+    with pytest.raises(ValueError, match='link5_0 / flange_link_0'):
+        path.sweep(b, c, .076)
 
 
-def test_direct_mit_only_skips_joint_gap_and_speed(bridge, monkeypatch):
+def test_direct_mit_preserves_speed_validity_and_jaw_tracking(bridge, monkeypatch):
     pytest.importorskip('rclpy')
     import student_right_bridge as sender
     monkeypatch.setattr(sender, 'time', SimpleNamespace(monotonic=lambda: 1.))
