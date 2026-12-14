@@ -44,7 +44,7 @@ class NextTest(unittest.TestCase):
     def test_estimation_menu_does_not_record(self):
         args = SimpleNamespace()
         actions = []
-        with patch("builtins.input", side_effect=["2", "1", "m", "3", "4", "5", "6", "b"]), \
+        with patch("builtins.input", side_effect=["1", "m", "2", "3", "4", "5", "6", "b"]), \
                 patch("builtins.print") as output, \
                 patch.object(cli, "execute", lambda a: actions.append(a.action)):
             cli.menu(args)

@@ -76,7 +76,7 @@ def bound_interface():
 
 def require_follower(interface):
     if {ns for ns, port in local_controllers() if port == interface} != {NS}:
-        raise ValueError("请先在 tui → 2 → 1 启动 right follower，再选 5 连接")
+        raise ValueError("请先在 tui → 2 → 1 启动 right follower，再重新连接")
 
 
 def preflight(interface, *, restore_gripper=False):
