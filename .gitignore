@@ -42,3 +42,15 @@ external/
 
 # Pinned external training toolchains; revisions recorded in experiment manifests.
 /sim/vendor/
+
+# Installation-specific wiring, gripper calibration and credentials.
+*.env
+.env.*
+/config/student_right_gripper.json
+*.mcap
+# FoundationPose launchers and small source files, without the runtime.
+!/.foundationpose/run
+!/.foundationpose/sources.json
+!/.foundationpose/tools/black_cube.py
+!/.foundationpose/tools/workspace_overlay.py
+!/.foundationpose/tools/build-pose-extensions.sh

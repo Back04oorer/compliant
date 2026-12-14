@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+fp_root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+fp_env="$fp_root/env"
+export PATH="$fp_root/tools:$fp_env/bin:$PATH"
+export PYTHONPATH="$fp_root/source${PYTHONPATH:+:$PYTHONPATH}"
+export CONDA_PREFIX="$fp_env" CUDA_HOME="$fp_env" CC="$fp_root/tools/gcc" CXX="$fp_root/tools/g++"
+export MUJOCO_GL=egl PYOPENGL_PLATFORM=egl PYTHONDONTWRITEBYTECODE=1
+export MAX_JOBS=5 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+export XDG_CACHE_HOME="$fp_root/cache" TORCH_EXTENSIONS_DIR="$fp_root/cache/torch_extensions"
+export PIP_CACHE_DIR="$fp_root/pip-cache" TORCH_CUDA_ARCH_LIST=12.0
+export LD_LIBRARY_PATH="$fp_env/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LIBRARY_PATH="$fp_env/lib:$fp_env/targets/x86_64-linux/lib/stubs${LIBRARY_PATH:+:$LIBRARY_PATH}"
+fp_includes="$fp_env/targets/x86_64-linux/include:$fp_env/include"
+for fp_dir in "$fp_env"/lib/python3.11/site-packages/nvidia/*/include; do
+    if [ -d "$fp_dir" ]; then fp_includes="$fp_includes:$fp_dir"; fi
+done
+export CPATH="$fp_includes${CPATH:+:$CPATH}"
+exec "$@"

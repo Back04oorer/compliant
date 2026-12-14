@@ -1,0 +1,13 @@
+{
+  "source_commits": {
+    "source": "a1b694b83e633c2cb6115b9063d940a687759392",
+    "pytorch3d": "590f1630a5c83e053d7f34af2b2c0b4cb3794282",
+    "nvdiffrast": "729261dc64c4241ea36efda84fbf532cc8b425b8"
+  },
+  "model_sha256": {
+    "source/weights/2023-10-28-18-33-37/config.yml": "28a6ba94a33230ee5fc3c51939486281578b0972542bd9e38ca6123e75605686",
+    "source/weights/2023-10-28-18-33-37/model_best.pth": "774700586ddc435d408fc01c9809c43e151232936369dfbea0f0f964ba471d60",
+    "source/weights/2024-01-11-20-02-45/config.yml": "a79db4de3b95885dd5ae86833b37b8698a75dad81e87d1086cd50b2fcd8dda3f",
+    "source/weights/2024-01-11-20-02-45/model_best.pth": "81924d384bf5c26c646ee4783104982ae3d1e049c181c36641b6a7aeae494c26"
+  }
+}

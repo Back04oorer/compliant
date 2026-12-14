@@ -277,7 +277,6 @@ function resetSession(next) {
   $('#tracking-camera').hidden = !tracking;
   $('#grasp-results').hidden = tracking;
   $('#tracking-results').hidden = !tracking;
-  $('#tracking-pair-link').hidden = next.id !== 'tcp_tracking/lift20_domain_03';
   $('.page-title h1').textContent = tracking ? '机械臂末端跟踪训练' : '桌面抓取训练';
   const newScene = sceneLabels[next.details?.config.scene];
   $('.page-title p').textContent = newScene || (tracking ? 'MuJoCo Warp / TCP PPO' : 'MuJoCo / Pose PPO');
@@ -566,7 +565,7 @@ $('#parent-run').addEventListener('click', event => chooseRun(event.currentTarge
 $('#clip').addEventListener('change', playSelected);
 $('#metric').addEventListener('change', plot);
 new ResizeObserver(plot).observe($('#trend'));
-for (const replayLink of document.querySelectorAll('#grasp-replay-link, #d435-replay-link, #cube-replay-link, #upper-comparison-link')) {
+for (const replayLink of document.querySelectorAll('.replay-links a')) {
   fetch(replayLink.href, {method: 'HEAD'})
     .then(response => { replayLink.hidden = !response.ok; })
     .catch(() => {});

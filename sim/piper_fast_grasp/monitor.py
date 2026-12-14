@@ -174,6 +174,12 @@ def episode_summary(path):
         stat = path.stat()
         return summarize_episodes(path, stat.st_ino, stat.st_size, stat.st_mtime_ns)
     except FileNotFoundError:
+        # A retained baseline may have only the sampled chart and recent window.
+        saved = read_run_json(path.parent, 'monitor_summary.json')
+        if (isinstance(saved, dict) and isinstance(saved.get('count'), int)
+                and isinstance(saved.get('recent'), list) and isinstance(saved.get('trend'), list)
+                and isinstance(saved.get('sampled'), bool)):
+            return saved['count'], saved['recent'], saved['trend'], saved['sampled']
         return 0, [], [], False
 
 

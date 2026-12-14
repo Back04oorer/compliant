@@ -2,20 +2,22 @@
 import http.client
 import json
 import threading
+from contextlib import contextmanager
 from http.server import ThreadingHTTPServer
 from urllib.parse import urlencode
 
 import pytest
 
-from sim.piper_compliance import dashboard
+from sim.piper_compliance import dashboard, dashboard_share
 from sim.piper_fast_grasp import POSE_CONFIG
 from sim.piper_fast_grasp.run_record import record_run, write_status
 
 
-@pytest.fixture
-def viewer(tmp_path, monkeypatch):
-    monkeypatch.setattr(dashboard, 'ROOT', tmp_path)
-    server = ThreadingHTTPServer(('127.0.0.1', 0), dashboard.DashboardHandler)
+@contextmanager
+def serve(handler, **settings):
+    server = ThreadingHTTPServer(('127.0.0.1', 0), handler)
+    for key, value in settings.items():
+        setattr(server, key, value)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     connection = http.client.HTTPConnection(*server.server_address)
@@ -34,6 +36,13 @@ def viewer(tmp_path, monkeypatch):
         thread.join()
 
 
+@pytest.fixture
+def viewer(tmp_path, monkeypatch):
+    monkeypatch.setattr(dashboard, 'ROOT', tmp_path)
+    with serve(dashboard.DashboardHandler) as get:
+        yield get
+
+
 def write_run(base, name):
     directory = base / name
     directory.mkdir(parents=True)
@@ -41,6 +50,64 @@ def write_run(base, name):
     (directory/'config.json').write_text(json.dumps(cfg))
     (directory/'progress.json').write_text('{"phase":"complete","steps":1024}')
     return directory
+
+
+def test_archived_episode_summary_is_used_only_without_csv(tmp_path):
+    from sim.piper_fast_grasp.monitor import episode_summary
+
+    path = tmp_path / 'monitor.csv'
+    saved = tmp_path / 'monitor_summary.json'
+    saved.write_text('{"count":1000,"recent":[],"trend":[{"episode":1000}],"sampled":true}')
+    assert episode_summary(path) == (1000, [], [{'episode': 1000}], True)
+    path.write_text('#{}\ntouched_both,success,best_lift_m,best_alignment_m\nTrue,True,0.2,0\n')
+    assert episode_summary(path)[0] == 1
+    path.unlink()
+    saved.write_text('{}')
+    assert episode_summary(path) == (0, [], [], False)
+
+
+def test_protected_dashboard_shares_only_selected_runs_and_replays(tmp_path, monkeypatch):
+    monkeypatch.setattr(dashboard, 'ROOT', tmp_path)
+    cube = dashboard_share.RUN
+    old = 'lift20/ppo_vertical_gpu_04'
+    private = 'lift20/later_training'
+    for key in (old, cube, private):
+        run = write_run(tmp_path / 'outputs', key)
+        (run / 'frame.jpg').write_bytes(key.encode())
+        if key == cube:
+            config = json.loads((run / 'config.json').read_text())
+            config['resume'] = f'outputs/{old}/policy.pt'
+            (run / 'config.json').write_text(json.dumps(config))
+    video = tmp_path / 'outputs' / old / 'replays/grasp.mp4'
+    video.parent.mkdir()
+    video.write_bytes(b'0123456789')
+    route = '/replays/ppo_vertical_gpu_04/grasp.mp4'
+    api = '/api/fast-grasp'
+    frame = '/media/fast-grasp/pose/frame.jpg'
+    auth = {'Authorization': 'Basic test'}
+    for shared in ({cube}, {old, cube}):
+        with serve(dashboard_share.SharedDashboard, authorization=b'Basic test', shared_runs=shared) as get:
+            for target in (api, api + '/runs', route, frame):
+                assert get(target)[0] == 401
+                assert get(target, method='HEAD')[0] == 401
+            entries = json.loads(get(api + '/runs', auth)[2])
+            assert {row['id'] for row in entries} == shared
+            expected_parent = old if old in shared else None
+            assert next(row for row in entries if row['id'] == cube)['parent'] == expected_parent
+            current = json.loads(get(api, auth)[2])
+            assert current['id'] == cube
+            assert current['details']['source_checkpoint'].get('parent') == expected_parent
+            assert get(frame, auth)[2] == cube.encode()
+            for suffix in ('?run=' + private, '?run=' + cube + '&run=' + old, '?run='):
+                assert get(api + suffix, auth)[0] == get(frame + suffix, auth)[0] == 404
+            if old in shared:
+                assert json.loads(get(api + '?run=' + old, auth)[2])['id'] == old
+                assert get(frame + '?run=' + old, auth)[2] == old.encode()
+                status, headers, body = get(route, dict(auth, Range='bytes=2-4'))
+                assert (status, headers['Content-Range'], body) == (206, 'bytes 2-4/10', b'234')
+            else:
+                assert get(route, auth)[0] == 404
+            assert get('/replays/ppo_vertical_gpu_04/policy.pt', auth)[0] == 404
 
 
 def test_fast_grasp_page_live_metrics_and_camera(viewer, tmp_path):
