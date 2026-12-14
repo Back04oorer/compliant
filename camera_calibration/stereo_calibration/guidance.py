@@ -50,7 +50,7 @@ POSITIONS = [
     ("lower-left", 0.2, 0.8),
     ("left", 0.2, 0.5),
 ]
-TRAINING_GOALS = [
+PATTERN_GOALS = [
     Goal(
         name,
         name.replace("-", " ").title(),
@@ -179,7 +179,7 @@ SURFACE_GOALS = [
     ),
 ]
 SURFACE_REQUIRED = {"surface": SURFACE_VIEWS}
-TRAINING_GOALS = SURFACE_GOALS + TRAINING_GOALS + CORNER_GOALS
+TRAINING_GOALS = SURFACE_GOALS + PATTERN_GOALS + CORNER_GOALS
 
 
 def board_length(signature):
@@ -305,6 +305,11 @@ def ready_to_fit(signatures, goals):
 
 def describe(observation, board, model=None):
     ids, left, _ = observation.common()
+    return describe_points(ids, left, observation.image_size, board, model, stereo=observation)
+
+
+def describe_points(ids, left, image_size, board, model=None, *, stereo=None):
+    """Describe the detected board in a single view, plus stereo coverage if supplied."""
     if len(ids) < 4:
         return None
     obj = board.create().getChessboardCorners().astype(np.float64)
@@ -362,7 +367,7 @@ def describe(observation, board, model=None):
     left_edge, right_edge = np.linalg.norm(bl - tl), np.linalg.norm(br - tr)
     footprint = polygon if outline_visible else cv2.convexHull(left.astype(np.float32))
     scale = math.sqrt(
-        abs(cv2.contourArea(footprint.astype(np.float32))) / np.prod(observation.image_size)
+        abs(cv2.contourArea(footprint.astype(np.float32))) / np.prod(image_size)
     )
     # The longer printed side through the projected outline (the whole board, also when it
     # is partly hidden); from the footprint when the outline is not in front of the camera.
@@ -370,21 +375,21 @@ def describe(observation, board, model=None):
                        else 1.2 * math.sqrt(abs(cv2.contourArea(footprint.astype(np.float32)))))
     # Perspective and fisheye projection are nonlinear: averaging projected
     # vertices does not give the image of the physical pattern centre.
-    centre = centre / observation.image_size
+    centre = centre / image_size
     wide_corners = None
-    if model is not None and hasattr(model, "K2"):
+    if stereo is not None and model is not None and hasattr(model, "K2"):
         lens = getattr(model, "lens_model", "fisheye")
         try:
             left_counts, right_counts = (
-                wide_angle_counts(getattr(observation, f"{eye}_points"), K, D,
-                                  observation.image_size, lens_model=lens)
+                wide_angle_counts(getattr(stereo, f"{eye}_points"), K, D,
+                                  image_size, lens_model=lens)
                 for eye, K, D in (("left", model.K1, model.D1), ("right", model.K2, model.D2))
             )
             wide_corners = {key: min(left_counts[key], right_counts[key]) for key in QUADRANTS}
         except ValueError:
             wide_corners = None
     return {
-        "image_size": list(observation.image_size),
+        "image_size": list(image_size),
         "x": float(centre[0]),
         "y": float(centre[1]),
         "scale": scale,
@@ -573,7 +578,8 @@ def rigid_motion(old, new):
 class Hold:
     """Accept one steady observation per new pose. Pause/detection loss clears the hold."""
 
-    def __init__(self, seconds=0.7, maximum_gap=0.75):
+    def __init__(self, seconds=0.7, maximum_gap=0.75, *, eyes=("left", "right")):
+        self.eyes = eyes
         self.seconds = seconds
         self.maximum_gap = maximum_gap
         self.reset()
@@ -594,7 +600,7 @@ class Hold:
         if self.last is not None and timestamp - self.last > self.maximum_gap:
             self.reset()
         if self.anchor is not None:
-            for eye in ("left", "right"):
+            for eye in self.eyes:
                 ids, ai, bi = np.intersect1d(
                     getattr(self.anchor, f"{eye}_ids"),
                     getattr(observation, f"{eye}_ids"),

@@ -22,6 +22,11 @@ Repository = "https://github.com/pairlab-usyd/camera_calibration"
 [project.scripts]
 stereo-calibrate = "stereo_calibration.cli:main"
 
+[project.optional-dependencies]
+realsense = [
+    "pyrealsense2==2.58.4.10922",
+]
+
 [dependency-groups]
 dev = ["pytest>=8,<10", "httpx>=0.28,<1", "ruff>=0.11,<1"]
 

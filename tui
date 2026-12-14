@@ -74,7 +74,7 @@ show_follower() {
 }
 
 main_menu() {
-  printf '\nBrian\n  1. 激活 CAN 口\n  2. teleop\n  3. FoundationPose 相机预览\n  4. 右从臂夹爪原始数据录制（MCAP）\n  5. 右从臂 Student 真机部署 · 先张爪版（50 Hz，M 回位 → RUN 确认 → N 每次 10 步或 G 连续 move_js，S 切回 MIT 保持末条七轴和夹爪目标）\n  6. 右从臂 Student 只读推理（不使能、不运动）\n  7. NEXT 右从臂外力矩估计（只读采集、训练、推理）\n  q. 退出\n'
+  printf '\nBrian\n  1. 激活 CAN 口\n  2. teleop\n  3. FoundationPose 相机预览\n  4. 右从臂夹爪原始数据录制（MCAP）\n  5. 右从臂 Student 真机部署 · 先张爪版（50 Hz，M 回位 → RUN 确认 → N 每次 10 步或 G 连续 move_js，S 切回 MIT 保持末条七轴和夹爪目标）\n  6. 右从臂 Student 只读推理（不使能、不运动）\n  7. NEXT 右从臂外力矩估计（只读采集、训练、推理）\n  8. TopCam 相机标定（RealSense D435i 彩色内参 · A4）\n  q. 退出\n'
 }
 
 teleop_menu() {
@@ -86,6 +86,18 @@ record_right_gripper() (
   source config/local.env
   /usr/bin/python3 scripts/record_right_gripper.py --binding "${NERO_RIGHT_FOLLOWER_CAN:?}"
 )
+
+calibrate_topcam() {
+  # Keep the menu alive while the foreground server handles the terminal's SIGINT.
+  local status=0
+  trap ':' INT
+  ../scripts/topcam_calibration || status=$?
+  trap - INT
+  case "$status" in
+    0|130) echo 'TopCam 标定已停止。' ;;
+    *) echo "TopCam 标定启动失败或异常退出（$status），请检查上方提示。" >&2 ;;
+  esac
+}
 
 case "${1:-}" in
   --help|-h) main_menu; teleop_menu; exit 0 ;;
@@ -121,7 +133,8 @@ while true; do
     5) ../scripts/student_right deploy || continue ;;
     6) ../scripts/student_observe || continue ;;
     7) ../scripts/nero_next || continue ;;
+    8) calibrate_topcam ;;
     q|Q) exit 0 ;;
-    *) echo '请输入 1、2、3、4、5、6、7 或 q。' ;;
+    *) echo '请输入 1 至 8 或 q。' ;;
   esac
 done

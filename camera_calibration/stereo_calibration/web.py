@@ -37,22 +37,8 @@ def capture_thumbnail(path):
     return cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
 
 
-def create_app(controller, port=8765):
-    workspace = (
-        controller
-        if isinstance(controller, Workspace)
-        else Workspace(output=controller.output, controller=controller)
-    )
-
-    @asynccontextmanager
-    async def lifespan(_app):
-        workspace.start()
-        try:
-            yield
-        finally:
-            workspace.close()
-
-    app = FastAPI(title="Stereo calibration", lifespan=lifespan, docs_url=None, redoc_url=None)
+def local_app(title, page, port, lifespan):
+    app = FastAPI(title=title, lifespan=lifespan, docs_url=None, redoc_url=None)
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
     origins = {f"http://{host}" for host in hosts}
 
@@ -70,9 +56,29 @@ def create_app(controller, port=8765):
 
     @app.get("/")
     def index():
-        return FileResponse(STATIC / "index.html")
+        return FileResponse(STATIC / page)
 
     app.mount("/assets", StaticFiles(directory=STATIC), name="assets")
+
+    return app
+
+
+def create_app(controller, port=8765):
+    workspace = (
+        controller
+        if isinstance(controller, Workspace)
+        else Workspace(output=controller.output, controller=controller)
+    )
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        workspace.start()
+        try:
+            yield
+        finally:
+            workspace.close()
+
+    app = local_app("Stereo calibration", "index.html", port, lifespan)
 
     @app.get("/api/state")
     def state():

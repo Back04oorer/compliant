@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$(realpath "$0")")/../camera_calibration"
+unset PYTHONPATH PYTHONHOME VIRTUAL_ENV LD_LIBRARY_PATH
+export UV_PROJECT_ENVIRONMENT="$PWD/envs/topcam"
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+uv="${UV_BIN:-uv}"
+if ! command -v "$uv" >/dev/null; then
+  if [[ -z "${UV_BIN:-}" && -x "$HOME/.local/bin/uv" ]]; then
+    uv="$HOME/.local/bin/uv"
+  else
+    echo '标定环境需要 uv。请安装 uv 或设置 UV_BIN。' >&2
+    exit 1
+  fi
+fi
+
+echo 'TopCam · 彩色 640 × 480 · 30 FPS · 单目针孔 · A4 ChArUco 7 × 5（38/30 mm）'
+echo '请关闭其他顶视预览。在网页点击「打开相机」后才取流。按 Ctrl+C 停止标定并返回菜单。'
+options=()
+if [[ -n "${SSH_CONNECTION:-}" || -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
+  options+=(--no-browser)
+  echo '在 Legion 打开 http://127.0.0.1:8765 ，或通过 SSH 转发同一端口。'
+fi
+exec "$uv" run --locked --no-dev --extra realsense stereo-calibrate realsense \
+  --serial 947522072236 --output "$(dirname "$PWD")/data/calibration/top_rgb" "${options[@]}"
