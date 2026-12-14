@@ -1,0 +1,163 @@
+"""Offline contracts for the MIT candidate. No hardware or recorded data required."""
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import numpy as np
+import pytest
+
+from sim.piper_fast_grasp import student_trial
+
+
+@pytest.fixture
+def runtime():
+    pytest.importorskip('mujoco')
+    pytest.importorskip('torch')
+    pytest.importorskip('gymnasium')
+    from sim.piper_fast_grasp import mit_student
+    return mit_student
+
+
+def test_gravity_only_and_exact_position_hold(runtime, tmp_path, monkeypatch):
+    pytest.importorskip('scipy')
+    from sim.piper_fast_grasp.train_mit_student import Plant
+    gripper = tmp_path/'cal.json'
+    gripper.write_text('{"simulated_amplitude": 10.0}')
+    monkeypatch.setattr(Plant, 'gripper_config', gripper)
+    e = Plant()
+    e.apply_arm_fit(dict(kp=[150]*7, kv=[16]*7, armature=[.15]*7, frictionloss=[.1]*7, delay_ms=0.))
+    e.reset(seed=53)
+    assert e.model.body_gravcomp[e.box_body] == 0.
+    assert e.model.opt.gravity[2] < -9.
+    assert np.max(abs(e.data.qfrc_gravcomp[e.dofs])) > 1.
+    np.testing.assert_allclose(e.data.qfrc_bias[e.dofs], e.data.qfrc_gravcomp[e.dofs], atol=1e-6)
+    before = e.q.copy()
+    e.target[:7] += .012
+    e.step(np.zeros(5))
+    np.testing.assert_array_equal(e.data.ctrl[e.arm], e.target[:7])
+    assert np.max(abs(e.q-before)) > 1e-5
+
+
+def test_empty_gripper_cannot_trigger_lift(runtime):
+    m = runtime
+    tip = np.array([-.275, -.28, .021])
+    axes = np.diag([-1., 1., -1.])
+    start = m.Progress(tip[:2], 0., .145, tip, m.CLOSE, 24)
+    def advance(width, p=start):
+        return m.observation(p, None, tip, axes, width, 0., .35)[1]
+    assert advance(.033).stage == m.CLOSE
+    assert advance(.050).stage == m.CLOSE
+    lifting = advance(.038)
+    assert lifting.stage == m.LIFT
+    with pytest.raises(ValueError, match='空夹'):
+        advance(.033, lifting)
+
+
+def test_mit_no_js_no_advance_without_ack(runtime, monkeypatch):
+    m = runtime
+    ctrl = m.MitStudent(m.network().eval())
+    env = ctrl.env
+    clock = SimpleNamespace(now=1.)
+    clock.monotonic = lambda: clock.now
+    monkeypatch.setattr(student_trial, 'time', clock)
+    state = SimpleNamespace(q=env.start_joints.tolist(), qd=[0.]*7, width=.076,
+                            ready=True, js_ready=False, stamp=clock.now, effort=0.)
+    pose = np.r_[env.layout_center, .02, 1., 0., 0., 0.]
+    area = SimpleNamespace(center=pose[:3], half_span=np.array([.025, .045]))
+    targets = []
+
+    def rpc(op, **kw):
+        if op == 'start':
+            assert kw['profile'] == m.PROFILE
+            return [*state.q, state.width]
+        if op == 'target':
+            targets.append(kw)
+            if len(targets) == 1:
+                return 'wait_for_pose'
+
+    trial = student_trial.StudentTrial(ctrl, area, rpc)
+    trial.start('run', state, pose, clock.now)
+    def tick(current):
+        clock.now += .02
+        state.stamp = clock.now
+        trial.tick(state, current, clock.now)
+    tick(None)
+    assert not targets
+    tick(pose)
+    assert len(targets) == 1 and ctrl.progress is None
+    tick(pose)
+    assert ctrl.progress.stage == m.OPEN and trial.steps == 1
+    assert max(abs(trial.ref[:7]-env.start_joints)) <= .0040001
+    state.ready, state.js_ready = False, True
+    with pytest.raises(ValueError, match='MIT'):
+        tick(pose)
+
+
+@pytest.fixture
+def bridge(monkeypatch):
+    pytest.importorskip('pinocchio')
+    root = Path(__file__).resolve().parents[1]
+    for folder in ('scripts', 'dual_arm_teleop/scripts'):
+        monkeypatch.syspath_prepend(str(root/folder))
+    import student_policy_bridge
+    from student_feedback import Feedback
+    monkeypatch.setattr(student_policy_bridge, 'time', SimpleNamespace(monotonic=lambda: 1.))
+    state = Feedback([0.]*7, [0.]*7, .076, 0., True, 1.)
+    pub = Mock()
+    session = student_policy_bridge.PolicyJS(lambda: state, pub, Mock(), Mock())
+    session.enter('mit_sysid_121443_v3')
+    return session, state, pub
+
+
+def test_bridge_mit_only_and_hold(bridge):
+    session, state, pub = bridge
+    target = [.002]*7+[.078]
+    session.target(dict(target=target, image_time=1.))
+    session.hold('S', keep_target=True)
+    assert [call.kwargs['mode'] for call in pub.call_args_list] == ['timed_mit']*3
+    assert pub.call_args.args[0] == target
+    session.enter('mit_sysid_121443_v3')
+    state.ready, state.js_ready = False, True
+    with pytest.raises(ValueError, match='模式'):
+        session.target(dict(target=target, image_time=1.))
+    assert pub.call_count == 4
+
+
+def test_deploy_checks_running_gains_before_mux(bridge, monkeypatch):
+    pytest.importorskip('rclpy')
+    import student_deploy
+    from rclpy.parameter import Parameter
+    node, pending = Mock(), Mock()
+    node.create_client.return_value.call_async.return_value = pending
+    monkeypatch.setattr(student_deploy.rclpy, 'spin_until_future_complete', lambda *a, **k: None)
+    values = ['mit_gravity', True, 200., 0., .1, 1., [8., 8., 8., 8., 6., 5., 3.],
+              [.8, .8, .8, .7, .5, .4, .3], [1.]*7]
+    def check():
+        pending.result.return_value.values = [Parameter('x', value=v).get_parameter_value() for v in values]
+        student_deploy.check_mit_follower(node)
+    check()
+    values[6][0] = 7.
+    with pytest.raises(ValueError, match='follower_mit_kp'):
+        check()
+
+
+def test_stress_holds_then_truncates_a_v112_target(runtime, tmp_path, monkeypatch):
+    pytest.importorskip('scipy')
+    from sim.piper_fast_grasp.train_mit_student import StressPlant
+    gripper = tmp_path/'cal.json'
+    gripper.write_text('{"simulated_amplitude": 10.0}')
+    monkeypatch.setattr(StressPlant, 'gripper_config', gripper)
+    env = StressPlant()
+    env.reset(seed=214000)
+    home = env.q.copy()
+    target = home + .012
+    env.target[:7] = target
+    env._action_goal(None)
+    for _ in range(5):
+        env._arm_control(target)
+        np.testing.assert_array_equal(env.data.ctrl[env.arm], home)
+    env._arm_control(target)
+    encoded = np.array([int((q+12.5)*65535/25) for q in target])
+    np.testing.assert_allclose(env.data.ctrl[env.arm], encoded*25/65535-12.5, atol=1e-12)
+    env.reset(seed=214000)
+    np.testing.assert_allclose(env.q, home)

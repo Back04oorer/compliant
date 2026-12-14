@@ -14,7 +14,7 @@ ARM_KP = (105, 125, 95, 90, 35, 27, 20)
 ARM_KD = (9, 10, 8, 7, 3, 2.5, 2)
 
 
-def build_model(scene=SCENE):
+def build_model(scene=SCENE, *, gravity_compensated=False):
     root = ET.parse(scene).getroot()
     for mesh in root.findall("asset/mesh[@file]"):
         mesh.set("file", str((Path(scene).parent / mesh.get("file")).resolve()))
@@ -30,6 +30,9 @@ def build_model(scene=SCENE):
         parent = bodies[joint.find("parent").get("link")]
         origin = joint.find("origin")
         body = ET.SubElement(parent, "body", name=child, pos=origin.get("xyz"), euler=origin.get("rpy"))
+        if gravity_compensated:
+            # MIT feedforward cancels robot gravity only. The payload still weighs 55 g.
+            body.set("gravcomp", "1")
         bodies[child] = body
         link = links[child]
         tensor = link.find("inertial/inertia")

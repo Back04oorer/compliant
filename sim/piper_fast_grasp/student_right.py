@@ -24,6 +24,7 @@ from black_cube import BlackCubeSearch, depth_support
 from workspace_overlay import CALIBRATION, TrainingWorkspace
 from can_by_serial import resolve_can
 from student_feedback import LiveFeedback
+from .student_guard import StudentGuard
 from .student_trial import BATCH_SIZE, PERIOD, StudentTrial
 from .measured_control import HOLD_SECONDS, LIFT_HEIGHT, measured_waypoint
 
@@ -37,7 +38,7 @@ CAL = ROOT / "config/student_right_gripper.json"
 WINDOW = "Brian | Right Student"
 
 
-class Controller:
+class Controller(StudentGuard):
     def __init__(self, checkpoint=CHECKPOINT):
         self.actor = load_actor(checkpoint).eval()
         self.timed = getattr(self.actor, "simulation_profile", None) == "SpatialCubeEnv"
@@ -98,60 +99,6 @@ class Controller:
         ref.qpos[env.fingers] = [width/2, -width/2]
         mujoco.mj_forward(env.model, ref)
         return action, target, np.stack((tip, ref.site_xpos[env.tip]))
-
-    def check(self, state, pose, target, tips, area, anchor):
-        for tip in np.atleast_2d(tips):
-            lateral = np.linalg.norm(tip[:2] - pose[:2])
-            height = tip[2] - pose[2]
-            if lateral > .025 and height < .035:
-                raise ValueError(f"下探偏离方块，横向差 {lateral*1000:.0f} mm，"
-                                 f"夹爪高出方块中心 {height*1000:.0f} mm")
-        q = np.array(state.q)
-        if anchor is None:
-            errors = abs(q - self.env.start_joints)
-            if max(errors) > .18:
-                j = int(errors.argmax())
-                raise ValueError(f"请重新从 tui → 5 移动到训练起始姿态。J{j+1} 实测 {np.degrees(q[j]):.1f}°，目标 {np.degrees(self.env.start_joints[j]):.1f}°")
-            if not .060 <= state.width <= .100:
-                raise ValueError("起始夹爪开度须为 60–100 mm（训练值 76 mm）")
-            if np.any(abs(pose[:2]-area.center[:2]) > area.half_span) or abs(pose[2]-area.center[2]) > .018:
-                raise ValueError("请把方块放在桌面黄框中")
-        else:
-            ceiling = (LIFT_HEIGHT if self.policy_holds else .020) + .045
-            if np.linalg.norm(pose[:2]-anchor[:2]) > .045 or not -.018 <= pose[2]-anchor[2] <= ceiling:
-                raise ValueError(f"已到本次方块位移边界（横向 45 mm，抬升 {ceiling*1000:.0f} mm）")
-        lo, hi = self.env.limits
-        if np.any(np.minimum(q, target[:7]) < lo) or np.any(np.maximum(q, target[:7]) > hi):
-            raise ValueError("关节超出模型限位")
-        for contact in self.env.reference.contact:
-            pair = {contact.geom1, contact.geom2}
-            if self.env.table in pair and self.env.box not in pair:
-                raise ValueError("预计机器人几何体接触桌面")
-        if max(map(abs, state.qd)) > (self.env.joint_speed if self.timed else .55):
-            raise ValueError("关节速度过高")
-
-    def check_segment(self, state, pose, target, area, anchor):
-        env = self.env
-        ref = env.reference
-        start = np.r_[state.q, state.width]
-        ref.joint("box_free").qpos[:] = pose
-        tips = []
-        count = max(1, int(np.ceil(max(abs(target-start))/.005)))
-        for t in np.linspace(0, 1, count+1):
-            point = start+t*(target-start)
-            ref.qpos[env.qa] = point[:7]
-            ref.qpos[env.fingers] = [point[7]/2, -point[7]/2]
-            mujoco.mj_forward(env.model, ref)
-            tip = ref.site_xpos[env.tip].copy()
-            self.check(state, pose, point, tip, area, anchor)
-            for c in ref.contact:
-                if env.box in (c.geom1, c.geom2):
-                    other = c.geom2 if c.geom1 == env.box else c.geom1
-                    if other not in (env.table, *env.pads):
-                        raise ValueError("预计机械臂非指面部位接触方块")
-            tips.append(tip)
-        return np.stack((tips[0], tips[-1]))
-
 
 @contextmanager
 def command_pipe():
@@ -286,7 +233,7 @@ class Vision:
             self.error = exc
 
 
-def run(check_mask=None, *, after_homing=False):
+def run(check_mask=None, *, after_homing=False, mit=False):
     binding = os.environ["NERO_RIGHT_FOLLOWER_CAN"]
     if not binding.startswith("serial:"):
         raise ValueError("右从臂需要 USB 序列号绑定")
@@ -294,10 +241,17 @@ def run(check_mask=None, *, after_homing=False):
         raise ValueError("请在图形桌面的终端运行 tui，以便查看跟踪和控制部署")
     interface = resolve_can(binding[7:])
     serial = json.loads(CALIBRATION.read_text())["camera"]["serial"]
-    ctrl = Controller()
+    if mit:
+        from . import mit_student
+        checkpoint = mit_student.CHECKPOINT
+        ctrl = mit_student.MitStudent(mit_student.load(checkpoint))
+    else:
+        checkpoint = CHECKPOINT
+        ctrl = Controller()
     print(f"右从臂 {binding} → {interface}，D435i {serial}", flush=True)
-    print(f"Student 权重 {CHECKPOINT.relative_to(ROOT)}", flush=True)
-    print(f"自动跟踪黄框内的黑块，先张爪版 Student 按 50 Hz 从实测关节做 IK。READY 后 N 走 {BATCH_SIZE} 步，G 连续，S 切回 MIT 并保持末条七轴和开度目标，Q 退出。", flush=True)
+    print(f"Student 权重 {checkpoint.relative_to(ROOT)}", flush=True)
+    label = "MIT 辨识版" if mit else "JS 先张爪版"
+    print(f"自动跟踪黄框内的黑块，{label} Student 按 50 Hz 从实测关节做 IK。READY 后 N 走 {BATCH_SIZE} 步，G 连续，S 用 MIT 保持末条七轴和开度目标，Q 退出。", flush=True)
     pipeline, config = rs.pipeline(), rs.config()
     config.enable_device(serial)
     config.enable_stream(rs.stream.color, 640, 480, rs.format.bgr8, 30)
@@ -439,9 +393,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check-mask", type=Path, help="只读检查：用指定轮廓初始化，打印一帧动作后退出")
     parser.add_argument("--after-homing", action="store_true", help="目标跟踪就绪后自动连接本次部署驱动")
+    parser.add_argument("--mit-sysid", action="store_true", help="使用单独训练的 MIT Student")
     try:
         args = parser.parse_args()
-        run(args.check_mask, after_homing=args.after_homing)
+        run(args.check_mask, after_homing=args.after_homing, mit=args.mit_sysid)
     except KeyboardInterrupt:
         pass
     except (OSError, ValueError, RuntimeError, cv2.error) as exc:

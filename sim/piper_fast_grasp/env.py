@@ -24,6 +24,7 @@ class FastGraspEnv(gym.Env):
     measure_grasp = False
     require_inner_contact = False
     liftoff_reward = False
+    gravity_compensated = False
     metadata = {'render_modes': ['rgb_array'], 'render_fps': 50}
 
     def __init__(self, scene=SCENE, render_mode=None, start='home'):
@@ -34,7 +35,7 @@ class FastGraspEnv(gym.Env):
         if render_mode not in (None, 'rgb_array'):
             raise ValueError('Supported render mode: rgb_array')
         self.render_mode = render_mode
-        self.model, self.surface = build_model(Path(scene))
+        self.model, self.surface = build_model(Path(scene), gravity_compensated=self.gravity_compensated)
         self.data = mujoco.MjData(self.model)
         self.reference = mujoco.MjData(self.model)
         m = self.model
@@ -138,7 +139,7 @@ class FastGraspEnv(gym.Env):
         q[3:] = [np.cos(yaw/2), 0, 0, np.sin(yaw/2)]
         mujoco.mj_forward(m, d)
         d.ctrl[self.jaws] = [.038, -.038]
-        d.ctrl[self.arm] = d.qpos[self.qa] + d.qfrc_bias[self.dofs]/self.kp
+        self._arm_control(d.qpos[self.qa])
         mujoco.mj_step(m, d, nstep=60)
         mujoco.mj_forward(m, d)
         self.reference.qpos[:] = d.qpos
@@ -157,6 +158,11 @@ class FastGraspEnv(gym.Env):
         self.jaw_target = .038
         self.steps, self.done = 0, False
         return self._observe(), {}
+
+    def _arm_control(self, target):
+        if not self.gravity_compensated:
+            target = target + self.data.qfrc_bias[self.dofs]/self.kp
+        self.data.ctrl[self.arm] = target
 
     def _alignment_error(self):
         box = self.data.body(self.box_body)
@@ -237,7 +243,7 @@ class FastGraspEnv(gym.Env):
         peak, excess, lift = 0., 0., 0.
         success = False
         for _ in range(round(DT/h)):
-            d.ctrl[self.arm] = self.reference.qpos[self.qa] + d.qfrc_bias[self.dofs]/self.kp
+            self._arm_control(self.reference.qpos[self.qa])
             self.jaw_target += np.clip(jaw_goal-self.jaw_target, -.08*h, .08*h)
             d.ctrl[self.jaws] = [self.jaw_target, -self.jaw_target]
             mujoco.mj_step(m, d)

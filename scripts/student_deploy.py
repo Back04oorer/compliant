@@ -27,7 +27,10 @@ LAUNCH = ROOT / "scripts/student_right"
 
 @contextmanager
 def preview_process(env):
-    proc = subprocess.Popen([LAUNCH, "preview", "--after-homing"], start_new_session=True,
+    args = [LAUNCH, "preview", "--after-homing"]
+    if env.get("BRIAN_STUDENT_MIT") == "1":
+        args.append("--mit-sysid")
+    proc = subprocess.Popen(args, start_new_session=True,
                             stdin=subprocess.DEVNULL, env=env)
     try:
         yield proc
@@ -53,7 +56,34 @@ def preview_process(env):
         proc.wait(timeout=2)
 
 
-def deploy(node):
+def check_mit_follower(node):
+    """Read, never tune, the running follower before taking over the mux."""
+    from rcl_interfaces.srv import GetParameters
+    from rclpy.parameter import parameter_value_to_python
+    expected = dict(follower_control_mode="mit_gravity", follower_mit_enable_gravity=True,
+                    control_rate=200., max_joint_step=0., gripper_range=.1, gripper_val_multiple=1.,
+                    follower_mit_kp=[8., 8., 8., 8., 6., 5., 3.],
+                    follower_mit_kd=[.8, .8, .8, .7, .5, .4, .3],
+                    follower_gravity_torque_scale=[1.]*7)
+    client = node.create_client(GetParameters, NS + "/nero_ctrl_node/get_parameters")
+    try:
+        if not client.wait_for_service(timeout_sec=2.):
+            raise ValueError("无法核对右从臂 MIT 配置")
+        future = client.call_async(GetParameters.Request(names=list(expected)))
+        rclpy.spin_until_future_complete(node, future, timeout_sec=2.)
+        if not future.done() or future.result() is None:
+            raise ValueError("读取 MIT 参数超时")
+        values = [parameter_value_to_python(p) for p in future.result().values]
+        for key, value in zip(expected, values, strict=True):
+            if isinstance(expected[key], list):
+                value = list(value) if value is not None else None
+            if value != expected[key]:
+                raise ValueError(f"右从臂 {key} 与 MIT 训练配置不匹配")
+    finally:
+        node.destroy_client(client)
+
+
+def deploy(node, *, mit=False):
     if not sys.stdin.isatty() or not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
         raise RuntimeError("请在图形桌面的终端运行 tui")
     interface = bound_interface()
@@ -76,6 +106,9 @@ def deploy(node):
                 raise RuntimeError("right follower 关节反馈启动超时")
             rclpy.spin_once(node, timeout_sec=.1)
     preflight(interface, restore_gripper=True)
+    if mit:
+        check_mit_follower(node)
+        print("已核对 MIT 配置。回位沿用原流程，抓取使用 MIT 辨识版。", flush=True)
     original_mux = mux_identity(node, discovery_timeout=2.)
     probe_follower(node)
     selection = []
@@ -140,7 +173,7 @@ def deploy(node):
             return
         check_route()
         check_home(snapshot(interface), goal, TRAINING_WIDTH)
-        env = dict(os.environ, BRIAN_STUDENT_MUX_ID=original_mux)
+        env = dict(os.environ, BRIAN_STUDENT_MUX_ID=original_mux, BRIAN_STUDENT_MIT=str(int(mit)))
         with preview_process(env) as preview:
             while preview.poll() is None:
                 check_route()
@@ -153,6 +186,8 @@ def deploy(node):
 
 
 def main():
+    if sys.argv[1:] not in ([], ["--mit-sysid"]):
+        raise ValueError("未知 Student 部署参数")
     runtime = Path.home() / ".cache/agilx-teleop"
     runtime.mkdir(parents=True, exist_ok=True)
     with (runtime / "student_right.lock").open("a") as lock:
@@ -163,7 +198,7 @@ def main():
         rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
         node = rclpy.create_node(f"student_right_session_{os.getpid()}")
         try:
-            deploy(node)
+            deploy(node, mit=sys.argv[1:] == ["--mit-sysid"])
         except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
             node.get_logger().error(f"Student 部署中断：{exc}")
             raise SystemExit(1) from exc

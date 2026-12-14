@@ -1,14 +1,20 @@
 #!/usr/bin/env bash
 set -eo pipefail
 cd "$(dirname "$(realpath "$0")")/.."
+if [[ "${1:-}" == deploy-mit ]]; then
+    # Fail before homing on an incomplete or mismatched candidate installation.
+    if [[ -f mit-student.sha256 ]]; then sha256sum -c --quiet mit-student.sha256; fi
+    echo "567c8e5fde4cf939c7d67e428555be6f31f5160cb3fa8a314076857dce7dfe1c  outputs/pose_student/mit_sysid_121443_v3/student.pt" | sha256sum -c --quiet
+fi
 # Keep ROS Jazzy's Python environment out of the GPU preview subprocess.
-if [[ "${1:-}" =~ ^(deploy|bridge|start-pose|check-start-path)$ ]]; then
+if [[ "${1:-}" =~ ^(deploy|deploy-mit|bridge|start-pose|check-start-path)$ ]]; then
     source dual_arm_teleop/config/local.env
     unset PYTHONPATH PYTHONHOME VIRTUAL_ENV LD_LIBRARY_PATH
     source /opt/ros/jazzy/setup.bash
     source dual_arm_teleop/install/local_setup.bash
     export PYTHONPATH="$PWD/dual_arm_teleop/scripts:${PYTHONPATH:-}"
     if [[ "$1" == deploy ]]; then exec /usr/bin/python3 scripts/student_deploy.py; fi
+    if [[ "$1" == deploy-mit ]]; then exec /usr/bin/python3 scripts/student_deploy.py --mit-sysid; fi
     exec /usr/bin/python3 scripts/student_right_bridge.py "$1"
 fi
 [[ "${1:-}" == preview ]] || exit 2

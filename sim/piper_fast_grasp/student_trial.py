@@ -69,6 +69,8 @@ class StudentTrial:
         self.steps = 0
         self.hold_stamp = self.last_pose_stamp = None
         self.timed = getattr(ctrl, "timed", False)
+        self.mit = getattr(ctrl, "mit", False)
+        self.motion = "MIT" if self.mit else "JS"
         self.still_samples = deque()
         self.last_feedback = None
         self.policy_holds = getattr(ctrl, "policy_holds", True)
@@ -85,6 +87,8 @@ class StudentTrial:
             raise ValueError("起姿已偏移，请重新从 TUI 按 M 回位")
         if pose is None and self.last_cube_pose is None:
             raise ValueError("尚无有效的方块位姿")
+        if self.mit and pose is None:
+            raise ValueError("MIT Student 启动需要当前方块位姿")
         if pose is not None:
             self.last_cube_pose, self.last_cube_stamp = pose.copy(), stamp
         pose = self.last_cube_pose
@@ -100,12 +104,12 @@ class StudentTrial:
         self.ramp_elapsed = 0.
         self.started = self.last = time.monotonic()
         self.mode = mode
-        self.status = f"JS {mode.upper()} | S: MIT hold"
+        self.status = f"{self.motion} {mode.upper()} | S: MIT hold"
         self.last_feedback = None
         self.frozen = prediction if mode == "step" and not self.timed else None
         self.steps += int(self.frozen is not None)
         self.batch_completed = 0
-        self.awaiting_js = True
+        self.awaiting_js = not self.mit
         self.skipped_stamp = None
         if self.anchor is None:
             self.anchor = pose.copy()
@@ -194,8 +198,9 @@ class StudentTrial:
         self.awaiting_js = False
         if now-self.last > .15 and self.skipped_stamp is not None:
             raise ValueError("超过 150 ms 未能续发新鲜视觉目标")
-        if not state.js_ready or now-self.last > .15:
-            raise ValueError("策略周期或 JS 模式中断")
+        confirmed = state.ready if self.mit else state.js_ready
+        if not confirmed or now-self.last > .15:
+            raise ValueError(f"策略周期或 {self.motion} 模式中断")
         if max(map(abs, state.qd)) > (self.ctrl.env.joint_speed if self.timed else .55):
             raise ValueError("关节速度过高")
         if pose_late or (self.skipped_stamp is not None and stamp <= self.skipped_stamp):
@@ -203,6 +208,9 @@ class StudentTrial:
             return
         held_pose = pose is None
         if held_pose:
+            if self.mit:
+                self.wait_for_pose(stamp)
+                return
             pose = self.last_cube_pose
         else:
             self.last_cube_pose, self.last_cube_stamp = pose.copy(), stamp
@@ -216,6 +224,9 @@ class StudentTrial:
             return
         if self.timed and self.mode == "step" and self.batch_completed == BATCH_SIZE:
             self.stop(f"N {BATCH_SIZE}/{BATCH_SIZE} complete | MIT confirmed", keep_target=True)
+            return
+        if self.mit and self.steps >= self.ctrl.max_steps:
+            self.stop("MIT | trial limit reached", terminal=True, keep_target=True)
             return
         feedback_stamp = getattr(state, "joint_stamp", None) or state.stamp
         if self.timed and self.last_feedback is not None and feedback_stamp <= self.last_feedback:
@@ -252,15 +263,17 @@ class StudentTrial:
         if result == "wait_for_pose":
             self.wait_for_pose(stamp)
             return
+        if self.mit:
+            self.ctrl.accept()
         if self.timed:
             self.start_travel = travel
             self.ramp_elapsed = min(STARTUP_SECONDS, self.ramp_elapsed+dt)
         self.last_feedback = feedback_stamp
         self.ref, self.velocity, self.steps, self.last = target, velocity, action_id, now
         self.skipped_stamp = None
-        self.status = f"JS {self.mode.upper()} {self.steps} | S: MIT hold"
+        self.status = f"{self.motion} {self.mode.upper()} {self.steps} | S: MIT hold"
         if self.mode == "step":
-            self.status = f"JS N {self.batch_completed+1}/{BATCH_SIZE} | S: MIT hold"
+            self.status = f"{self.motion} N {self.batch_completed+1}/{BATCH_SIZE} | S: MIT hold"
             pending = step_arrival_errors(state, desired, target, inputs["q_in"]) if batch_by_arrival else []
             if not pending:
                 self.batch_completed += 1
