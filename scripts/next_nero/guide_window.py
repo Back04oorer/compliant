@@ -9,14 +9,15 @@ import cv2
 from PyQt5.QtCore import QRectF, Qt, QTimer, QPointF
 from PyQt5.QtGui import QColor, QFont, QImage, QPainter
 from PyQt5.QtWidgets import QApplication, QWidget
-from guide import MOVES, cue
+from guide import DemoClock, MOVES, REHEARSAL, cue
 
 WIDTH, HEIGHT = 1120, 724
 WHITE, TEAL, MUTED = "#f4f9ff", "#64eed0", "#b1c6da"
 MOVIE = Path(__file__).resolve().parents[2]/"docs/NERO-NEXT-wide.mp4"
 STATES = {"preview": ("离线预览", TEAL), "preview_pause": ("预览暂停", "#ffcd83"),
-          "complete": ("动作完成", TEAL),
-          "ready": ("等待开始", TEAL), "record": ("正在录制", "#ff887c"),
+          "complete": ("上段完成", TEAL),
+          "ready": ("示范中", TEAL), "record": ("正在录制", "#ff887c"),
+          "armed": ("等待起动", "#ffcd83"), "armed_missing": ("等待信号", "#ffcd83"),
           "pause": ("已暂停", "#ffcd83"), "waiting": ("等待信号", "#ffcd83"),
           "missing": ("等待数据", "#ffcd83")}
 
@@ -55,6 +56,8 @@ class Window(QWidget):
         self.recorded = None
         self.spans = None
         self.last = time.monotonic()
+        self.clock = DemoClock()
+        self.frame = None
         self.image = None
         self.setWindowTitle("NEXT  ·  NERO 右从臂动作示范")
         self.setWindowFlag(Qt.WindowStaysOnTopHint)
@@ -83,10 +86,14 @@ class Window(QWidget):
             self.recorded = packet[4] if len(packet) > 4 else None
             self.spans = packet[5] if len(packet) > 5 else None
             self.last = time.monotonic()
-        if time.monotonic()-self.last > 1.:
+        now = time.monotonic()
+        if now-self.last > 1.:
             self.state, self.hz = "missing", 0.
-        if self.image is None or prev != (self.samples, self.mode, self.state, self.hz):
-            self.image = self.clip.read(cue(self.samples, self.state == "complete")["frame"])
+        frame = self.clock.frame(now, self.samples, self.state)
+        if frame != self.frame:
+            self.image = self.clip.read(frame)
+        if frame != self.frame or prev != (self.samples, self.mode, self.state, self.hz):
+            self.frame = frame
             self.update()
 
     def keyPressEvent(self, event):
@@ -139,11 +146,11 @@ class Window(QWidget):
             p.setBrush(QColor(color))
             p.drawRoundedRect(QRectF(x, y, w, h), r, r)
 
-        complete = self.state == "complete"
-        step = cue(self.samples, complete)
+        step = cue(self.samples)
         label, color = STATES[self.state]
         preview = self.state.startswith("preview")
-        waiting = self.state in ("waiting", "missing")
+        waiting = self.state in ("waiting", "missing", "armed_missing")
+        rehearsal = self.state in REHEARSAL
         elapsed = (self.samples if self.recorded is None else self.recorded)//100
         text(32, 44, "NEXT", 28, TEAL, True)
         text(130, 43, "右从臂    /    " + self.mode.upper(), 19, MUTED)
@@ -161,9 +168,10 @@ class Window(QWidget):
             text(739, 310, "示范视频不可用，请参考左侧提示", 22, MUTED, False, "center")
         text(32, 122, f"第 {step['lap']:02d} 轮     /     动作 {step['index']+1:02d}  ·  {len(MOVES)}", 21, TEAL, True)
         text(30, 202, step["name"], 54, WHITE, True)
-        text(33, 249, "本段已录完，休息时不采集数据" if complete else step["hint"], 19, MUTED)
-        if complete:
-            text(30, 337, "录制已暂停", 44, "#ffcf86", True)
+        text(33, 249, step["hint"], 19, MUTED)
+        if rehearsal:
+            prompt = "等待信号" if waiting else "跟着示范动" if self.state == "armed" else "按 R 准备"
+            text(30, 337, prompt, 44, "#ffcf86", True)
         else:
             text(30, 342, f"{step['remaining']:02d}", 72, TEAL if not waiting else MUTED, True)
             text(131, 338, "秒后换动作" if preview else "秒后自动暂停", 22, MUTED)
@@ -174,14 +182,14 @@ class Window(QWidget):
         text(128, 422, step["following"], 26, WHITE, True)
         if waiting:
             hint = "请检查右从臂反馈和控制模式"
-        elif self.state == "ready":
-            hint = "按 R 开始，空载且不接触"
+        elif self.state == "armed":
+            hint = "从臂运动后自动开录，保持空载"
         elif preview:
             hint = "仅预览，不连接机械臂"
-        elif complete:
-            hint = "按 R 开始下一个动作" if elapsed < 600 else "已满 10 分钟，可按 Q 保存"
         elif elapsed >= 600:
             hint = "已满 10 分钟，可按 Q 保存"
+        elif rehearsal:
+            hint = f"循环示范中，待录 {step['remaining']} 秒"
         else:
             hint = step["tip"] + "，保持空载"
         text(32, 489, hint, 20, "#ffcf86", True)
@@ -191,7 +199,7 @@ class Window(QWidget):
             text(32, 590, "示范重点", 20, WHITE, True)
             text(32, 623, "金色标出重点关节", 16, MUTED)
         else:
-            text(32, 584, "本段角度跨度", 19, WHITE, True)
+            text(32, 584, "上段角度跨度" if rehearsal else "本段角度跨度", 19, WHITE, True)
             text(32, 620, "本次单段最大", 17, MUTED)
         for i in range(7):
             x = 200 + i*128
@@ -210,8 +218,8 @@ class Window(QWidget):
         p.translate(0,104)
         box(0, 550, WIDTH, 70, "#152536", 0)
         action = {"preview":"暂停", "preview_pause":"继续", "record":"暂停录制",
-                  "complete":"下一动作",
-                  "pause":"继续录制", "missing":"暂停录制"}.get(self.state, "开始录制")
+                  "armed":"取消等待", "armed_missing":"取消等待",
+                  "missing":"暂停录制"}.get(self.state, "准备录制")
         for x, k, value in [(32, "R", action), (209, "Q", "退出" if preview else "保存退出"), (390, "F", "全屏")]:
             box(x, 567, 38, 35, "#30455c")
             text(x+19, 593, k, 21, TEAL, True, "center")

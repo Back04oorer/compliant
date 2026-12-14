@@ -21,6 +21,30 @@ FIELDS = ("joint_pos", "joint_vel", "joint_cmd", "measured_joint_torque")
 SCHEMA = "nero_v112_next_100hz_v1"
 
 
+class MotionStart:
+    """Keep a short, contiguous lead-in after R, until the follower moves."""
+
+    def __init__(self):
+        self.rows = deque(maxlen=21)  # At most 200 ms between first and last sample.
+        self.moving = 0
+
+    def feed(self, row):
+        if row is None or (self.rows and row[0]-self.rows[-1][0] != PERIOD):
+            self.rows.clear()
+            self.moving = 0
+        if row is None:
+            return None
+        self.rows.append(row)
+        if len(self.rows) < 3:
+            return None
+        # Compare measured angles only. Neither a target change nor one glitch
+        # should start a take. Keep the onset while confirming three samples.
+        baseline = np.median([self.rows[i][1][0] for i in range(3)], axis=0)
+        delta = row[1][0] - baseline
+        self.moving = self.moving + 1 if np.max(np.abs(delta)) >= math.radians(.1) else 0
+        return tuple(self.rows) if self.moving >= 3 else None
+
+
 def angles(frames, ids):
     raw = [x for i in ids for x in struct.unpack(">ii", frames[i])]
     return np.asarray(raw[:7]) * RAD
