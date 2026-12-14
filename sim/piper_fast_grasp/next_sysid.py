@@ -1,4 +1,4 @@
-"""Offline MuJoCo identification from the first two NEXT free-motion laps.
+"""Offline MuJoCo identification from NEXT free-motion recordings.
 
 Run with python -m sim.piper_fast_grasp.next_sysid RECORD.h5 OUTPUT_DIR.
 Requires h5py and mujoco[sysid] 4.1. The fitted values are simulation-only.
@@ -63,8 +63,8 @@ def read_h5(path):
             if episodes and t[0] <= episodes[-1].t[-1]:
                 raise ValueError("Segment time overlap")
             episodes.append(Episode(name, t, q, v, u))
-    if len(episodes) != 8:
-        raise ValueError("This protocol expects two ordered laps of four motions")
+    if not episodes:
+        raise ValueError("No episodes in recording")
     return episodes
 
 
@@ -73,26 +73,28 @@ def nominal(kp, kd):
                 armature=np.full(7, .015), frictionloss=np.zeros(7), delay_ms=0.)
 
 
-def decode(x):
-    # Closed-loop equivalent parameters. J1 is fixed at the teleop preset.
+def decode(x, fit_j1=False):
+    # The original eight-episode protocol keeps J1 at the teleop preset.
     p = nominal(MIT_KP, MIT_KD)
+    start = 0 if fit_j1 else 1
     for key, block in zip(('kp', 'kv', 'armature', 'frictionloss'),
-                          np.reshape(x[:24], (4, 6))):
-        p[key][1:] = np.exp(block)
-    p['delay_ms'] = float(x[24])
+                          np.reshape(x[:-1], (4, 7-start))):
+        p[key][start:] = np.exp(block)
+    p['delay_ms'] = float(x[-1])
     return p
 
 
-def parameters():
+def parameters(fit_j1=False):
     # Use log space so the regularizer penalizes ratios rather than units.
     params = sysid.ParameterDict()
+    n = 7 if fit_j1 else 6
     for name, init, lo, hi in [
-            ('kp', [100, 50, 80, 25, 25, 18], 1., 450.),
-            ('kv', [10, 6, 8, 3, 3, 2.5], .1, 50.),
-            ('armature', [.015]*6, .001, .3),
-            ('frictionloss', [.15, .12, .15, .12, .12, .06], .001, 2.)]:
-        params.add(sysid.Parameter(name, np.log(init), np.full(6, np.log(lo)),
-                                   np.full(6, np.log(hi))))
+            ('kp', [105, 100, 50, 80, 25, 25, 18], 1., 450.),
+            ('kv', [9, 10, 6, 8, 3, 3, 2.5], .1, 50.),
+            ('armature', [.015]*7, .001, .3),
+            ('frictionloss', [.25, .15, .12, .15, .12, .12, .06], .001, 2.)]:
+        params.add(sysid.Parameter(name, np.log(init[-n:]), np.full(n, np.log(lo)),
+                                   np.full(n, np.log(hi))))
     params.add(sysid.Parameter('delay_ms', 3., 0., 40.))
     return params
 
@@ -130,6 +132,11 @@ class Replay:
             self.states.append(z)
 
     def simulate(self, p, indices):
+        # Bound rollout memory for parallel finite differences. Do not split
+        # continuous recordings or reinitialize them at batch boundaries.
+        if len(indices) > 4:
+            return [q for j in range(0, len(indices), 4)
+                    for q in self.simulate(p, indices[j:j+4])]
         if not hasattr(self.local, 'pair'):
             model = copy.copy(self.model)
             self.local.pair = model, mj.MjData(model)
@@ -174,14 +181,16 @@ class Replay:
         return xyz, matrices
 
 
-def fit(replay, jobs, iters):
-    params = parameters()
+def fit(replay, jobs, iters, train=TRAIN, fit_j1=False):
+    params = parameters(fit_j1)
     initial = params.as_vector()
-    prior = np.r_[np.full(12, 1.2), np.full(6, 1.), np.full(6, 2.), 15.]
-    # All axes contribute in degrees even though J1 parameters are frozen.
+    n = 7 if fit_j1 else 6
+    prior = np.r_[np.full(2*n, 1.2), np.full(n, 1.), np.full(n, 2.), 15.]
+    order = sorted(train, key=lambda i: len(replay.episodes[i].q)) if fit_j1 else train
+
     def residual(x, _):
         parts = []
-        for i, sim in zip(TRAIN, replay.simulate(decode(x), TRAIN)):
+        for i, sim in zip(order, replay.simulate(decode(x, fit_j1), order)):
             err = np.rad2deg(sim - replay.episodes[i].q)
             parts.append(err[1:].ravel())
             # A small weight on the 20ms velocity mismatch, equivalent to 25 ms.
@@ -193,7 +202,7 @@ def fit(replay, jobs, iters):
         _, result = sysid.optimize(params, residual, optimizer='scipy', workers=pool.map,
                                    max_iters=iters, diff_step=2e-4, x_scale='jac',
                                    ftol=1e-5, xtol=1e-5, gtol=1e-5)
-    return decode(result.x), dict(nfev=result.nfev, status=result.status,
+    return decode(result.x, fit_j1), dict(nfev=result.nfev, status=result.status,
                                   message=result.message, cost=result.cost,
                                   active_mask=result.active_mask)
 
@@ -230,7 +239,8 @@ def summarize(series, episodes, indices, moving=False):
     if not len(q):
         return dict(n=0)
     return dict(n=len(q), q_rmse_deg=rms(q), per_joint_deg=rms(q, axis=0),
-                velocity_rmse_rad_s=rms(v), tcp_rmse_mm=rms(pos),
+                velocity_rmse_rad_s=rms(v) if len(v) else None, tcp_rmse_mm=rms(pos),
+                tcp_within_mm={str(d):int((pos <= d).sum()) for d in (2, 3, 5, 10)},
                 tcp_mean_mm=np.mean(pos), tcp_p95_mm=np.percentile(pos, 95),
                 tcp_max_mm=np.max(pos), rotation_rmse_deg=rms(angle))
 
@@ -283,6 +293,8 @@ def main():
     args = ap.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     episodes = read_h5(args.data)
+    if len(episodes) != 8:
+        raise ValueError("Use next_sysid_sessions for multi-session, seven-axis identification")
     replay = Replay(episodes)
     p, result = fit(replay, args.jobs, args.iters)
     record = dict(parameters=p, optimizer=result, engine=mj.__version__,
