@@ -72,6 +72,49 @@ class TuiMenuTest(unittest.TestCase):
             with self.assertRaises(ProcessLookupError):
                 os.kill(int(pid), 0)
 
+    def test_topcam_uses_rgb_solver_and_ctrl_c_returns_to_menu(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            for name in ("dual_arm_teleop", "scripts", "camera_calibration"):
+                (base / name).mkdir()
+            for name in ("tui", "scripts/topcam_calibration"):
+                shutil.copy2(ROOT.parent / name, base / name)
+            uv = base / "uv"
+            uv.write_text(
+                '#!/bin/sh\n'
+                'test -z "$PYTHONPATH$PYTHONHOME$VIRTUAL_ENV$LD_LIBRARY_PATH" || exit 4\n'
+                'test "$UV_PROJECT_ENVIRONMENT" = "$PWD/envs/topcam" || exit 5\n'
+                'if test -e args; then exit 7; fi\n'
+                'echo "$$" > pid\nprintf "%s\\n" "$@" > args\n'
+                'echo rgb-ready\nexec sleep 30\n'
+            )
+            uv.chmod(0o755)
+            env = dict(os.environ, UV_BIN=str(uv), SSH_CONNECTION="test", PYTHONPATH="/ros",
+                       PYTHONHOME="/ros", VIRTUAL_ENV="/other", LD_LIBRARY_PATH="/other")
+            project = base / "camera_calibration"
+            with pexpect.spawn(str(base / "tui"), encoding="utf-8", timeout=5, env=env) as menu:
+                menu.expect_exact("8. TopCam 相机标定")
+                menu.expect_exact("选择 >")
+                self.assertFalse((project / "args").exists())
+                menu.sendline("8")
+                menu.expect_exact("rgb-ready")
+                self.assertEqual((project / "args").read_text().splitlines(), [
+                    "run", "--locked", "--no-dev", "--extra", "realsense",
+                    "stereo-calibrate", "realsense", "--serial", "947522072236",
+                    "--output", str(base / "data/calibration/top_rgb"), "--no-browser",
+                ])
+                menu.sendcontrol("c")
+                menu.expect_exact("TopCam 标定已停止")
+                menu.expect_exact("选择 >")
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(int((project / "pid").read_text()), 0)
+                menu.sendline("8")
+                menu.expect_exact("异常退出（7）")
+                menu.expect_exact("选择 >")
+                menu.sendline("q")
+                menu.expect(pexpect.EOF)
+            self.assertFalse((base / "data").exists())
+
     def test_activation_and_read_only_role_checks(self):
         env = dict(NERO_TELEOP_SCOPE="right", NERO_RIGHT_LEADER_CAN="can1",
                    NERO_RIGHT_FOLLOWER_CAN="can0", NERO_CAN_BITRATE="1000000")

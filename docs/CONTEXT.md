@@ -10,7 +10,7 @@
 
 ### 顶视相机标定 · 2026-12-14
 
-在 Legion 的 `outputs/topcam-08a4af3f/` 单独运行 [标定工具](../camera_calibration/README.md) 的 Git 归档，来源为 5090 提交 `08a4af3` 下的 `camera_calibration/`，与 Legion 主检出分开。启动命令见该工具的 TopCam 小节。用 `realsense` 入口和 SDK 序列号 `947522072236`，原 `gui` 入口会把单帧切成左右两幅。结果另存于 `data/calibration/top_rgb/`。
+在 Legion 新开 `tui` 选 **8**，通过 `scripts/topcam_calibration` 启动仓库内的 [RealSense 标定工具](../camera_calibration/README.md)。本机网页点「打开相机」才取流，终端按 Ctrl+C 停服并返回菜单。首次试读的 `outputs/topcam-08a4af3f/` 独立服务已停止。使用 `realsense` 入口和 SDK 序列号 `947522072236`，原 `gui` 入口会把单帧切成左右两幅。结果另存于 `data/calibration/top_rgb/`。
 
 已在网页试读 D435i 的 640 × 480、30 FPS 彩色流，读到出厂焦距 605.366、604.719 px，主点 (327.237, 248.857) px，五个畸变系数均为零。试读时没有识别到板角点，已释放相机。14 张拟合和 10 张验证流程已用合成图测试，实板采集与误差对比待做。未改动深度、手眼参数或运行基准。
 

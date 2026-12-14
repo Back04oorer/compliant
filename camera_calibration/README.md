@@ -12,7 +12,13 @@ the rotation and translation between those cameras.
 
 ## TopCam on Legion · RealSense D435i
 
-For the overhead RGB stream, run this from the project directory on the camera host.
+On Legion, run `tui` (or `./tui` from the parent repository) and select **8**.
+The menu runs this project's RGB dashboard in the foreground with its own
+`envs/topcam` environment. A local graphical session opens the page automatically.
+Over SSH, forward port 8765 and open http://127.0.0.1:8765 in your browser.
+Press Ctrl+C in the terminal to stop the server and return to the main menu.
+
+To launch the dashboard directly, run the command below from the project directory.
 The serial below is the lab TopCam's **SDK serial**. Keep the camera fixed and use
 the packaged A4 ChArUco board (7 × 5, 38/30 mm, DICT_APRILTAG_25h9). Check both
 100 mm print scales before mounting it flat.
