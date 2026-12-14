@@ -10,7 +10,9 @@
 
 ### TopCam 右臂抓取 · 2026-12-14
 
-**当前训练区 20 × 30 cm**　5090 的 `mit_ppo` 和 `mit_fp_vision` 通过 `--centered` 选择相机画面中心在桌面的投影，中心 X −41.0、Y +1.8 cm。最新实验 `outputs/pose_student/topcam_center_20x30_02/` 复用 01 蒸馏学生，加入抬升反馈和倾角权重调整。逐帧 FoundationPose 在原测试组从 9/48 提高到 38/48，独立验证组从 7/48 提高到 43/48。近基座边缘仍易失败，仿真关节速度峰值增大。仅做离线验证，未切换 Legion。见[抬升反馈实验](NERO_TOPCAM_WIDE.md#抬升反馈实验)。
+**当前训练区 20 × 30 cm**　5090 的 `mit_ppo` 和 `mit_fp_vision` 通过 `--centered` 选择相机画面中心在桌面的投影，中心 X −41.0、Y +1.8 cm。最新实验 `outputs/pose_student/topcam_center_20x30_02/` 复用 01 蒸馏学生，加入抬升反馈和倾角权重调整。逐帧 FoundationPose 在原测试组从 9/48 提高到 38/48，独立验证组从 7/48 提高到 43/48。近基座边缘仍易失败，仿真关节速度峰值增大。见[抬升反馈实验](NERO_TOPCAM_WIDE.md#抬升反馈实验)。
+
+**Legion 菜单 9 → C**　新开的 TUI 可选 20 × 30 cm 抬升反馈版。默认仍为 5 × 9 cm，W 仍为 30 × 30 cm。Legion 本机提交 `d40b87a`，独立目录 `outputs/topcam_fp_center_20x30_02_100hz/`。96 条轨迹、24,006 步离线推理和模拟驱动回放通过，81 个成功回合末端反馈通过回位路径检查。接入时原版仍在运行，未占用真机或相机，未做新版实机只读验收和抓取。见[切换与验证](NERO_TOPCAM_CENTERED_02.md)。
 
 **30 cm 从头训练对照**　5090 的 `outputs/pose_student/topcam_30cm_scratch_01/expand/student.pt` 是从随机初始化、先在中心学稳持再扩区的 PPO 教师。含夹爪延迟的真值位姿测试中，随机摆位成功 13/48，固定网格 38/147。对照旧教师分别为 10/48 和 39/147。此次仅完成仿真教师训练和评估，详见[训练记录](NERO_TOPCAM_WIDE.md#从头训练对照)。
 

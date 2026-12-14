@@ -74,6 +74,21 @@ def test_missing_wide_deployment_never_starts_another_policy(menu):
     assert '未找到完整' in text and calls == ['old deploy']
 
 
+def test_centered_routes_all_modes_and_resets_on_reentry(menu, tmp_path):
+    centered = tmp_path/"outputs/topcam_fp_center_20x30_02_100hz"
+    executable(centered/"scripts/student_right", 'echo "centered $*" >> "$EVENTS"')
+    (centered/"topcam.sha256").touch()
+    text, calls = menu("9\nc\n0\n2\n3\n4\nC\n0\nw\nc\n0\nb\n9\n0\nq\n")
+    assert "当前 20 × 30 cm" in text
+    assert calls == [f"centered topcam {mode} centered" for mode in ("offline", "check", "preview", "deploy")] + [
+        "student none topcam offline student", "centered topcam offline centered", "student none topcam offline student"]
+
+
+def test_missing_centered_never_falls_back(menu):
+    text, calls = menu("9\nC\n4\nq\n")
+    assert '未找到完整' in text and not calls
+
+
 def test_topcam_log_return_reuses_driver_and_quit_reaps_it(menu):
     text, calls = menu("9\n1\nb2\n1\nb4\nb\n2\n1\nb\nq\n")
     assert "本窗口已启动另一版" in text

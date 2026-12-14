@@ -11,6 +11,7 @@ from torch import nn
 from .env import VerticalLift20Env
 from .model import D435_CUBE, D435_20261214, URDF
 from .student_guard import StudentChecks, TOPCAM_SCENE
+from .topcam_workspace import CENTERED_SPAN, TOPCAM_TABLE_CENTER
 
 PROFILE = "mit_sysid_121443_v5"
 TOPCAM_STUDENT_SHA256 = "3dd867220152a9bf45f9b68d27d63f3660d44401d592f2de7e0ee3110deea72d"
@@ -23,9 +24,6 @@ FEATURES = 12
 DEFAULT_SCENE = "d435-right-cube"
 MIT_SCENES = {DEFAULT_SCENE: D435_CUBE, TOPCAM_SCENE: D435_20261214}
 WIDE_SPAN = .30
-# Pixel (319.5, 239.5) projected onto the reconstructed table (Z = 2 mm).
-TOPCAM_TABLE_CENTER = (-.410, .018)
-CENTERED_SPAN = (.20, .30)
 TOPCAM_LIFT = "topcam-centered-v1"
 
 

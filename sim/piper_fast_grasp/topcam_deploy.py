@@ -18,6 +18,7 @@ GRIPPER = ROOT / "config/student_right_gripper.json"
 SERIAL = "947522072236"
 SIZE = (640, 480)
 CANDIDATES = {
+    "centered": ("topcam_center_20x30_02/fit", "0cd793f3566225bca8e64fffba1ea7b7f8cfa8d9d649631a6dd9354127e3113d"),
     "wide": ("topcam_30cm_01/fit_final", "288ea6424e604d36217b072f78dc87c5bf12ef19609fdcbba7b892a68519859f"),
     "student": ("topcam_fp_06_distill_01/fit", mit_student.TOPCAM_STUDENT_SHA256),
     "04": ("mit_ppo_topcam_20261214_100hz_mj410_04", "1ddf0cccfa9c138673f637bd621a5398b1bd72f485e01a793aca89ccd544df62"),
@@ -38,7 +39,8 @@ def load(policy, mesh):
     require_digest(GRIPPER, "d05791e973fd6bf27ffe502670bd15bfb400c58007e0788b98ca1b1c46f8b213")
     require_digest(mesh, "7a1abc138933709b77f24e59268e09b6a1de448f64a658de9f6ccacace9f8f52")
     actor = mit_student.load(checkpoint)
-    if actor.wide != (policy == "wide"):
+    if (actor.wide != (policy in ("wide", "centered")) or actor.centered != (policy == "centered")
+            or actor.lift_feedback != (mit_student.TOPCAM_LIFT if policy == "centered" else None)):
         raise ValueError("TopCam 权重与所选工作区不符")
     if (actor.scene_name, actor.control_hz) != (mit_student.TOPCAM_SCENE, 100):
         raise ValueError("TopCam 需要 2026-12-14 重建场景、重力补偿和 100 Hz 权重")
@@ -80,7 +82,9 @@ class TopCam:
 
 
 def offline_check(ctrl, camera):
-    if ctrl.actor.wide:
+    if ctrl.actor.centered:
+        print("20 × 30 cm 相机居中版 · 抬升反馈，近基座边缘可能出画。", flush=True)
+    elif ctrl.actor.wide:
         print("30 × 30 cm 实验版，边缘抬升时方块可能离开视野。", flush=True)
     if ctrl.fast_close:
         from .student_trial import TOPCAM_CLOSE_LEAD

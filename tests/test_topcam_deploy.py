@@ -53,7 +53,8 @@ def test_topcam_closing_lead_preserves_arm_slew_and_contact():
         assert waypoint(*args) == waypoint(*args, False)
 
 
-@pytest.mark.parametrize("policy,enabled", [("student", True), ("wide", True), ("04", False), ("06", False), ("", False)])
+@pytest.mark.parametrize("policy,enabled", [("student", True), ("wide", True), ("centered", True),
+                                            ("04", False), ("06", False), ("", False)])
 def test_fast_close_bridge_is_directional_and_student_only(monkeypatch, policy, enabled):
     pytest.importorskip("rclpy")
     monkeypatch.syspath_prepend(str(ROOT/"scripts"))
@@ -143,7 +144,8 @@ def test_motion_prior_residual_and_private_fk(timeline):
     assert predict_seed(previous, np.eye(3), None, tip, width)[1] is None
 
 
-def test_check_only_never_selects_mux_or_probes(monkeypatch):
+@pytest.mark.parametrize("policy", ["student", "wide", "centered"])
+def test_check_only_never_selects_mux_or_probes(monkeypatch, policy):
     pytest.importorskip('rclpy')
     monkeypatch.syspath_prepend(str(ROOT/'dual_arm_teleop/scripts'))
     monkeypatch.syspath_prepend(str(ROOT/'scripts'))
@@ -154,10 +156,11 @@ def test_check_only_never_selects_mux_or_probes(monkeypatch):
     for name in ('connect_sender', 'probe_follower', 'preview_process'):
         monkeypatch.setattr(deploy, name, Mock(side_effect=AssertionError('unexpected publisher')))
     node = Mock()
-    deploy.check_topcam(node)
+    deploy.check_topcam(node, policy=policy)
     node.create_client.assert_not_called()
     deploy.check_mit_follower.assert_called_once_with(node, topcam=True)
-    assert deploy.prepare_start.call_args.kwargs == dict(execute=False, scene_path=deploy.TOPCAM_SCENE)
+    options = {} if policy == 'student' else {policy: True}
+    assert deploy.prepare_start.call_args.kwargs == dict(execute=False, scene_path=deploy.TOPCAM_SCENE, **options)
     assert deploy.prepare_start.call_args.args[1] is None
 
 

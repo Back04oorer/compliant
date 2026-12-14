@@ -6,6 +6,7 @@ follower_pid=
 follower_log=
 follower_driver=
 topcam_dir=../outputs/topcam_fp_student_20261214_100hz
+topcam_centered_dir=../outputs/topcam_fp_center_20x30_02_100hz
 topcam_wide_dir=../outputs/topcam_fp_wide_20261214_100hz
 log_view_pid=
 stop_follower() {
@@ -102,11 +103,12 @@ main_menu() {
 topcam_menu() {
   echo
   echo 'TopCam 蒸馏 Student · 100 Hz MIT 重力补偿 · 30 Hz FoundationPose'
-  if [[ "${1:-student}" == wide ]]; then
-    echo '  当前 30 × 30 cm 实验版，抬升到边缘可能出画。w 切回 5 × 9 cm'
-  else
-    echo '  当前 5 × 9 cm。w 切到 30 × 30 cm 实验版'
-  fi
+  case "${1:-student}" in
+    centered) echo '  当前 20 × 30 cm 相机居中版 · 抬升反馈，近基座边缘可能出画' ;;
+    wide) echo '  当前 30 × 30 cm 实验版，抬升到边缘可能出画' ;;
+    student) echo '  当前 5 × 9 cm' ;;
+  esac
+  echo '  c 选择 20 × 30 cm，w 选择 30 × 30 cm，再按同一键恢复 5 × 9 cm'
   if [[ "$follower_driver" == ./teleop ]]; then
     echo '  本窗口运行着旧版从臂。请返回 2 → 1 查看日志，空载后按 Ctrl+C 停止。'
   elif [[ -n "$follower_pid" ]]; then
@@ -127,14 +129,12 @@ topcam_session() {
     topcam_menu "$policy"
     read -rp 'TopCam > ' choice || exit 0
     case "$choice" in
-      w|W)
-        if [[ "$policy" == wide ]]; then
-          policy=student
-          candidate="$topcam_dir"
-        else
-          policy=wide
-          candidate="$topcam_wide_dir"
-        fi
+      c|C|w|W)
+        case "${choice,,}:$policy" in
+          c:centered|w:wide) policy=student; candidate="$topcam_dir" ;;
+          c:*) policy=centered; candidate="$topcam_centered_dir" ;;
+          w:*) policy=wide; candidate="$topcam_wide_dir" ;;
+        esac
         continue ;;
       1) show_follower "$topcam_dir/dual_arm_teleop/teleop" || true; continue ;;
       2) mode=check ;;
@@ -143,7 +143,7 @@ topcam_session() {
       0) mode=offline ;;
       b|B) return 0 ;;
       q|Q) exit 0 ;;
-      *) echo '请输入 0 至 4、w 或 b。'; continue ;;
+      *) echo '请输入 0 至 4、c、w 或 b。'; continue ;;
     esac
     if [[ ! -x "$candidate/scripts/student_right" || ! -f "$candidate/topcam.sha256" ]]; then
       echo "未找到完整的 TopCam 部署目录 $candidate" >&2

@@ -19,7 +19,7 @@ from std_srvs.srv import SetBool
 
 from student_feedback import snapshot
 from student_right_bridge import CMD, MUX, NS, bound_interface, connect_sender, mux_identity, preflight, probe_follower, require_follower
-from student_js_home import TRAINING_WIDTH, prepare_start, check_home
+from student_js_home import TRAINING_WIDTH, prepare_start, check_home, home_workspace
 from student_start_pose import TOPCAM_SCENE, training_goal
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -113,8 +113,7 @@ def check_topcam(node, *, policy="student"):
     """Passive CAN snapshots and ROS parameter reads only. No probes or mux selection."""
     interface = bound_interface()
     preflight(interface, restore_gripper=True)
-    options = dict(wide=True) if policy == "wide" else {}
-    prepare_start(lambda: snapshot(interface), None, execute=False, scene_path=TOPCAM_SCENE, **options)
+    prepare_start(lambda: snapshot(interface), None, execute=False, scene_path=TOPCAM_SCENE, **home_workspace(policy))
     check_mit_follower(node, topcam=True)
     mux_identity(node, discovery_timeout=2.)
     print("TopCam 只读检查完成，未接管右臂。")
@@ -190,7 +189,7 @@ def deploy(node, *, mit=False, topcam=None):
             print("已连接 teleop 的 right follower。M 确认移动到训练起始姿态。", flush=True)
             arrived = prepare_start(lambda: snapshot(interface),
                                     connect, execute=True, report=node.get_logger().info,
-                                    scene_path=TOPCAM_SCENE if topcam else None, wide=topcam == "wide")
+                                    scene_path=TOPCAM_SCENE if topcam else None, **home_workspace(topcam))
         finally:
             homing.destroy_node()
         if not arrived:
@@ -231,7 +230,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--mit-sysid", action="store_true")
-    group.add_argument("--topcam", choices=("student", "wide", "04", "06"))
+    group.add_argument("--topcam", choices=("student", "centered", "wide", "04", "06"))
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     if args.check and not args.topcam:

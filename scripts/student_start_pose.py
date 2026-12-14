@@ -38,7 +38,7 @@ class CubeZoneClearanceError(ValueError):
 
 
 class StartPath:
-    def __init__(self, *, reserve_cube=True, scene_path=SCENE, wide=False):
+    def __init__(self, *, reserve_cube=True, scene_path=SCENE, wide=False, centered=False):
         scene = ET.parse(scene_path)
         self.goal = training_goal(scene_path)
         urdf = str(ASSETS / "agx_arm_description/nero_with_gripper.urdf")
@@ -69,8 +69,14 @@ class StartPath:
         box = np.fromstring(scene.find(".//body[@name='box']").get("pos"), sep=" ")
         if reserve_cube:
             # A 40 mm square spans at most 56.6 mm at arbitrary yaw.
-            side = .36 if wide else .20
-            self.add_obstacle("方块摆放区", [*box[:2], center[2]+size[2]/2+.03], [side, side, .06])
+            if centered:
+                from sim.piper_fast_grasp.topcam_workspace import CENTERED_SPAN, TOPCAM_TABLE_CENTER
+                xy = TOPCAM_TABLE_CENTER
+                span = np.asarray(CENTERED_SPAN) + .060
+            else:
+                xy = box[:2]
+                span = [.36, .36] if wide else [.20, .20]
+            self.add_obstacle("方块摆放区", [*xy, center[2]+size[2]/2+.03], [*span, .06])
         self.request = coal.CollisionRequest()
         self.result = coal.CollisionResult()
 

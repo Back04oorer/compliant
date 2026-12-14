@@ -5,8 +5,8 @@ topcam_mode=
 if [[ "${1:-}" == topcam ]]; then
     mode="${2:-}"
     policy="${3-student}"
-    if [[ $# -gt 3 || ! "$mode" =~ ^(offline|check|preview|deploy)$ || ! "$policy" =~ ^(student|wide|04|06)$ ]]; then
-        echo '用法  scripts/student_right topcam offline|check|preview|deploy [student|wide|06|04]' >&2
+    if [[ $# -gt 3 || ! "$mode" =~ ^(offline|check|preview|deploy)$ || ! "$policy" =~ ^(student|centered|wide|04|06)$ ]]; then
+        echo '用法  scripts/student_right topcam offline|check|preview|deploy [student|centered|wide|06|04]' >&2
         exit 2
     fi
     if [[ -f topcam.sha256 ]]; then sha256sum -c --quiet topcam.sha256; fi

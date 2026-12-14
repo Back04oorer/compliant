@@ -181,3 +181,14 @@ def test_wide_home_clears_reserved_square(monkeypatch):
     path = StartPath(scene_path=TOPCAM_SCENE, wide=True)
     assert list(path.shapes[-1].halfSide) == pytest.approx([.18, .18, .03])
     path.sweep(path.goal, path.goal, .076, .100)
+
+
+def test_centered_home_reserves_shifted_rectangle(monkeypatch):
+    pytest.importorskip("pinocchio")
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]/"scripts"))
+    from student_start_pose import StartPath, TOPCAM_SCENE
+    from student_js_home import home_workspace
+    path = StartPath(scene_path=TOPCAM_SCENE, **home_workspace("centered"))
+    assert list(path.shapes[-1].halfSide) == pytest.approx([.13, .18, .03])
+    assert list(path.fixed[-1].getTranslation())[:2] == pytest.approx([-.410, .018])
+    path.sweep(path.goal, path.goal, .076, .100)

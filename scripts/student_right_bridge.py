@@ -68,7 +68,7 @@ def validate(target, observed_at, feedback, *, recovery_origin=None, wrist_home=
         elif not direct_mit and gap > (TIMED_ARM_GAP if timed else .024):
             raise ValueError("关节目标偏离最新反馈")
     gap = TIMED_WIDTH_GAP if timed else .004
-    if direct_mit and os.environ.get("BRIAN_STUDENT_TOPCAM") in ("student", "wide"):
+    if direct_mit and os.environ.get("BRIAN_STUDENT_TOPCAM") in ("student", "wide", "centered"):
         from sim.piper_fast_grasp.student_trial import jaw_gap_limit
         gap = jaw_gap_limit(target[7], feedback.width, fast_close=True, normal=gap)
     if not 0 <= target[7] <= .1 or abs(target[7]-feedback.width) > gap:
@@ -333,7 +333,7 @@ def run(node, output):
     publish = connect_sender(node, interface, policy=True, timed_policy=True)
 
     def return_home(stopped):
-        from student_js_home import prepare_start
+        from student_js_home import home_workspace, prepare_start
         from student_start_pose import TOPCAM_SCENE
 
         def send(*args, **kwargs):
@@ -344,7 +344,7 @@ def run(node, output):
         # during homing, separately from the live 100% timed policy stream.
         return prepare_start(lambda: snapshot(interface), lambda: send, execute=True,
                              scene_path=TOPCAM_SCENE, return_stop=stopped,
-                             wide=os.environ.get("BRIAN_STUDENT_TOPCAM") == "wide")
+                             **home_workspace(os.environ.get("BRIAN_STUDENT_TOPCAM")))
 
     with LiveFeedback(interface, js_percent=100) as feedback:
         policy_pipe(feedback.read, publish, sys.stdin, output, return_home=return_home)
