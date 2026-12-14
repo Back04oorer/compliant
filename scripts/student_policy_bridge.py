@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import datetime
 import json
+import os
 from pathlib import Path
 import sys
 import time
@@ -165,8 +166,12 @@ class PolicyJS:
 
 
 def policy_pipe(read, publish, source, output):
-    root = Path(__file__).resolve().parents[1]/"runs/student_js"
+    topcam = os.environ.get("BRIAN_STUDENT_TOPCAM")
+    root = Path(__file__).resolve().parents[1]/"runs"/("student_topcam" if topcam else "student_js")
     with trial_log(root) as record:
+        if topcam:
+            record("topcam", policy=topcam, scene="d435-right-20261214", control_hz=100)
+        receipts = []
         policy = PolicyJS(read, publish, None, record)
         print("READY", file=output, flush=True)
         try:
@@ -175,11 +180,23 @@ def policy_pipe(read, publish, source, output):
                 op = req["op"]
                 result = None
                 if op == "start":
+                    if topcam and (req.get("profile"), req.get("control_hz")) != ("mit_sysid_121443_v5", 100):
+                        raise ValueError("TopCam 只接受 100 Hz MIT 直发")
+                    receipts.clear()
                     result = policy.enter(req.get("profile"), req.get("control_hz", 50))
                 elif op == "target":
                     result = policy.target(req)
+                    if topcam and result is None:
+                        receipts.append(time.monotonic())
                 elif op == "hold":
                     policy.hold(req["reason"], keep_target=req.get("keep_target") is True)
+                    if len(receipts) >= 2:
+                        gaps = np.diff(receipts)
+                        rate = 1./float(gaps.mean())
+                        p95 = float(np.percentile(gaps, 95)*1000)
+                        record("target_timing", samples=len(receipts), hz=rate, p95_ms=p95)
+                        print(f"TopCam 已回执 {len(receipts)} 步，平均 {rate:.1f} Hz，间隔 P95 {p95:.1f} ms",
+                              file=sys.stderr, flush=True)
                 elif op == "observe":
                     record("observation", feedback=asdict(read()), **req)
                 else:

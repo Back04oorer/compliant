@@ -1,0 +1,121 @@
+"""Offline contracts for the distilled TopCam route. Never enable hardware."""
+import math
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture
+def timeline(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT/'dual_arm_teleop/scripts'))
+    from student_feedback import JointTimeline
+    return JointTimeline()
+
+
+def test_per_packet_alignment_and_units(timeline):
+    for index, key in enumerate(timeline.samples):
+        size = 1 if key in (0x2A9, 0x2A8) else 2
+        offset = index*.0005
+        for delta in (-.005, .005):
+            stamp = 12+offset+delta
+            units = (40000 if key == 0x2A8 else 90000)+round(1e6*(offset+delta))
+            timeline.append(key, stamp, (units,)*size)
+    q, width = timeline.at(12, timeout=0)
+    np.testing.assert_allclose(q, [math.pi/2]*7)
+    assert width == pytest.approx(.04)
+    with pytest.raises(ValueError):
+        timeline.at(12.01, timeout=0)
+    with pytest.raises(ValueError):
+        timeline.at(11.98, timeout=0)
+
+
+def test_no_extrapolation_across_dropout(timeline):
+    for key in timeline.samples:
+        for stamp in (1., 1.2, 1.1):
+            timeline.append(key, stamp, (1,))
+    with pytest.raises(ValueError, match='中断'):
+        timeline.at(1.15, timeout=0)
+
+
+def test_motion_prior_residual_and_private_fk(timeline):
+    torch = pytest.importorskip('torch')
+    pytest.importorskip('mujoco')
+    pytest.importorskip('gymnasium')
+    from sim.piper_fast_grasp.env import VerticalLift20Env
+    from sim.piper_fast_grasp.model import D435_20261214
+    from sim.piper_fast_grasp.mit_tracking import CameraFeedback, check_tracking, predict_seed
+    env = VerticalLift20Env(scene=D435_20261214)
+    env.reset(seed=3)
+    original = env.reference.qpos.copy()
+    fk = CameraFeedback(env, SimpleNamespace(at=lambda _: (env.start_joints, .04)))
+    tip, width = fk.at(10.)
+    np.testing.assert_allclose(tip, [-.337, -.127, .138], atol=1e-5)
+    np.testing.assert_array_equal(env.reference.qpos, original)
+    previous = torch.eye(4)[None]
+    rise = np.array([0., 0., .042])
+    guess, delta = predict_seed(previous, np.eye(3), tip, tip+rise, width)
+    np.testing.assert_allclose(guess[0, :3, 3], rise)
+    check_tracking(tip+rise, tip, delta)
+    with pytest.raises(ValueError):
+        check_tracking(tip+rise, tip)
+    with pytest.raises(ValueError):
+        check_tracking(tip+2*rise, tip, delta)
+    for opening in (.03499, .04501):
+        same, delta = predict_seed(previous, np.eye(3), tip, tip+rise, opening)
+        assert same is previous and delta is None
+    assert predict_seed(previous, np.eye(3), None, tip, width)[1] is None
+
+
+def test_check_only_never_selects_mux_or_probes(monkeypatch):
+    pytest.importorskip('rclpy')
+    monkeypatch.syspath_prepend(str(ROOT/'dual_arm_teleop/scripts'))
+    monkeypatch.syspath_prepend(str(ROOT/'scripts'))
+    import student_deploy as deploy
+    monkeypatch.setattr(deploy, 'bound_interface', lambda: 'offline')
+    for name in ('preflight', 'prepare_start', 'check_mit_follower', 'mux_identity'):
+        monkeypatch.setattr(deploy, name, Mock())
+    for name in ('connect_sender', 'probe_follower', 'preview_process'):
+        monkeypatch.setattr(deploy, name, Mock(side_effect=AssertionError('unexpected publisher')))
+    node = Mock()
+    deploy.check_topcam(node)
+    node.create_client.assert_not_called()
+    deploy.check_mit_follower.assert_called_once_with(node, topcam=True)
+    assert deploy.prepare_start.call_args.kwargs == dict(execute=False, scene_path=deploy.TOPCAM_SCENE)
+    assert deploy.prepare_start.call_args.args[1] is None
+
+
+def test_follower_requires_direct_mit_and_identified_parameters(monkeypatch):
+    pytest.importorskip('rclpy')
+    monkeypatch.syspath_prepend(str(ROOT/'dual_arm_teleop/scripts'))
+    monkeypatch.syspath_prepend(str(ROOT/'scripts'))
+    import student_deploy as deploy
+    from rclpy.parameter import Parameter
+    from piper_nero_teleop.student_receipt import DIRECT_MIT_PREFIX
+    node, pending = Mock(), Mock()
+    client = node.create_client.return_value
+    client.call_async.return_value = pending
+    monkeypatch.setattr(deploy.rclpy, 'spin_until_future_complete', lambda *a, **kw: None)
+    values = ['mit_gravity', True, 200., 0., .1, 1., [8., 8., 8., 8., 6., 5., 3.],
+              [.8, .8, .8, .7, .5, .4, .3], [1.]*7, [18., 18., 18., 14., 8., 8., 8.], 1.5]
+    def verify(params, *, prefix=None, scale=None):
+        gravity = [1., .96, .97, .95, 1., 1., 1.] if scale is None else scale
+        direct = [DIRECT_MIT_PREFIX] if prefix is None else prefix
+        pending.result.side_effect = [SimpleNamespace(values=[Parameter('x', value=v).get_parameter_value()
+                                                             for v in group])
+                                      for group in (params, [gravity], direct)]
+        deploy.check_mit_follower(node, topcam=True)
+    verify(values)
+    with pytest.raises(ValueError, match='student_direct_mit_prefix'):
+        verify(values, prefix=[])
+    with pytest.raises(ValueError, match='gravity_joint_scale'):
+        verify(values, scale=[1.]*7)
+    with pytest.raises(ValueError, match='gripper_follow_force_default'):
+        verify(values[:-1]+[3.])
+    values[6][0] = 231.3
+    with pytest.raises(ValueError, match='follower_mit_kp'):
+        verify(values)

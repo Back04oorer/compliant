@@ -128,15 +128,19 @@ class FollowerReceipt:
         if msg.header.frame_id == self.token:
             self.reply = msg
 
-    def wait_ready(self, pub):
-        deadline = time.monotonic() + 2
-        while time.monotonic() < deadline:
+    def wait_ready(self, pub, *, timeout=2.):
+        deadline = time.monotonic() + timeout
+        while True:
             owners = self.node.get_publishers_info_by_topic(self.topic)
-            if ([(x.node_namespace, x.node_name) for x in owners] == [(NS, "nero_ctrl_node")]
-                    and self.sub.get_publisher_count() == 1 and pub.get_subscription_count() == 1):
+            names = [(x.node_namespace, x.node_name) for x in owners]
+            writers, readers = self.sub.get_publisher_count(), pub.get_subscription_count()
+            if names == [(NS, "nero_ctrl_node")] and writers == readers == 1:
                 return
-            rclpy.spin_once(self.node, timeout_sec=.03)
-        raise ValueError("right follower 回执端点未就绪，请确认运行的是已更新的 follower")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ValueError(f"right follower 回执端点未就绪，回执发布端 {names}，"
+                                 f"已匹配回执发布端 {writers} 个、指令订阅端 {readers} 个")
+            rclpy.spin_once(self.node, timeout_sec=min(.03, remaining))
 
     def send(self, pub, msg, timeout, *, keep=False):
         self.reply = None
@@ -216,7 +220,9 @@ def connect_sender(node, interface, *, expected_mux=None, confirm_first=False, h
     pub = node.create_publisher(JointState, CMD, 1)
     receipt = FollowerReceipt(node, COMMAND_PREFIX) if confirm_first or policy else None
     if receipt:
-        receipt.wait_ready(pub)
+        # RUN starts a new DDS participant. Allow for discovery before any
+        # probe or command, without extending the runtime receipt deadline.
+        receipt.wait_ready(pub, timeout=4. if policy else 2.)
     deadline = time.monotonic()+2
     while (not selected or gravity.stamp is None) and time.monotonic() < deadline:
         rclpy.spin_once(node, timeout_sec=.05)

@@ -40,6 +40,7 @@ def test_deploy_uses_existing_follower(monkeypatch, tmp_path):
         "-r", "nero_ctrl_node:__ns:=/slave_right", "-p", "role:=follower",
         "-p", "follower_control_mode:=mit_gravity",
         "-p", "follower_mit_enable_gravity:=true",
+        "-p", "gripper_follow_force_default:=1.5",
         *[arg for src, dst in _follower_remappings(teleop_ns="master_right", robot_ns="slave_right",
                                                   enable_cmd_mux=True)
           for arg in ("-r", f"nero_ctrl_node:{src}:={dst}")],
@@ -62,6 +63,7 @@ def test_deploy_uses_existing_follower(monkeypatch, tmp_path):
     monkeypatch.setattr(NeroCtrlNode, "_publisher_loop", lambda self: None)
     sink = NeroCtrlNode()
     gravity = rclpy.create_node("nero_gravity_node", namespace=bridge.NS)
+    gravity.declare_parameter("gravity_joint_scale", [1., .96, .97, .95, 1., 1., 1.])
     pub = gravity.create_publisher(JointState, "joint_states_compensated", 1)
 
     gravity_mode = "fresh"
@@ -90,7 +92,7 @@ def test_deploy_uses_existing_follower(monkeypatch, tmp_path):
 
     monkeypatch.setattr(bridge, "snapshot", read)
     monkeypatch.setattr(deploy, "snapshot", read)
-    monkeypatch.setattr(deploy, "training_goal", lambda: np.zeros(7))
+    monkeypatch.setattr(deploy, "training_goal", lambda *args: np.zeros(7))
     monkeypatch.setattr(deploy, "bound_interface", lambda: "dummy")
     monkeypatch.setattr(bridge, "local_controllers", lambda: {(bridge.NS, "dummy")})
     master_fd, slave_fd = os.openpty()
@@ -99,13 +101,15 @@ def test_deploy_uses_existing_follower(monkeypatch, tmp_path):
     real_flush = deploy.termios.tcflush
     def confirm_after_arrival(fd, mode):
         real_flush(fd, mode)
-        os.write(master_fd, b"RUN\n" if scenario == "run" else b"\n")
+        os.write(master_fd, b"RUN\n" if scenario in ("run", "topcam") else b"\n")
     monkeypatch.setattr(deploy.termios, "tcflush", confirm_after_arrival)
     previews = []
     def preview(env):
         import subprocess
         import sys
         assert env["BRIAN_STUDENT_MUX_ID"]
+        assert env["BRIAN_STUDENT_TOPCAM"] == ("student" if scenario == "topcam" else "")
+        assert env["BRIAN_STUDENT_MIT"] == ("1" if scenario == "topcam" else "0")
         # RUN starts a separate ROS participant; an in-process node already
         # knows the endpoint names and cannot exercise cold DDS discovery.
         received_at = sink._joint_command_received_at
@@ -154,6 +158,8 @@ finally:
     def home(read, connect, **kwargs):
         nonlocal gravity_mode, gripper
         assert scenario != "missing_probe_receipt"
+        if scenario == "topcam":
+            assert kwargs["scene_path"] == deploy.TOPCAM_SCENE
         assert mux.selected_source == "teleop"
         assert sink._joint_command_received_at == before_probe
         assert mux.latest_policy is cached_before_probe
@@ -386,13 +392,13 @@ finally:
             finally:
                 gravity_mode = "fresh"
                 homing_node.destroy_timer(timer)
-        return scenario in ("at_goal_cancel", "run")
+        return scenario in ("at_goal_cancel", "run", "topcam")
 
     monkeypatch.setattr(deploy, "prepare_start", home)
     try:
         for scenario in ("missing_probe_receipt", "cancel_before_M", "leader_active", "homing_error",
                          "pause", "at_goal_cancel", "stale", "silent", "js_wire", "js_watchdog",
-                         "policy_js", "timed_js", "direct_mit", "run"):
+                         "policy_js", "timed_js", "direct_mit", "run", "topcam"):
             before_probe = sink._joint_command_received_at
             supervisor = rclpy.create_node("student_test_supervisor")
             # Stale/cached policy data must never become an arm command on switch.
@@ -416,12 +422,13 @@ finally:
                     with pytest.raises(ValueError, match="simulated fault"):
                         deploy.deploy(supervisor)
                 else:
-                    deploy.deploy(supervisor, mit=scenario == "direct_mit")
+                    deploy.deploy(supervisor, mit=scenario == "direct_mit",
+                                  topcam="student" if scenario == "topcam" else None)
             finally:
                 supervisor.destroy_node()
             assert mux.selected_source == "teleop"
             assert monitor.recv(0) is None
-        assert previews == ["run"]
+        assert previews == ["run", "topcam"]
     finally:
         terminal.close()
         os.close(master_fd)
@@ -453,3 +460,28 @@ def test_cold_mux_discovery_preserves_runtime_identity_checks(monkeypatch):
         with pytest.raises(ValueError, match="唯一"):
             bridge.mux_identity(node, discovery_timeout=timeout)
     assert len(waits) == 2
+
+
+def test_receipt_discovery_waits_for_one_correct_controller(monkeypatch):
+    pytest.importorskip("rclpy")
+    root = Path(__file__).resolve().parents[1]
+    monkeypatch.syspath_prepend(str(root/"scripts"))
+    monkeypatch.syspath_prepend(str(root/"dual_arm_teleop/scripts"))
+    import student_right_bridge as bridge
+
+    clock = [0.]
+    ctrl = SimpleNamespace(node_namespace=bridge.NS, node_name="nero_ctrl_node")
+    sub = SimpleNamespace(get_publisher_count=lambda: 1)
+    pub = SimpleNamespace(get_subscription_count=lambda: 1)
+    node = SimpleNamespace(create_subscription=lambda *args: sub,
+                           get_publishers_info_by_topic=lambda _: [] if clock[0] < 2.5 else [ctrl])
+    def spin(node, timeout_sec):
+        clock[0] += timeout_sec
+    monkeypatch.setattr(bridge, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(bridge.rclpy, "spin_once", spin)
+    receipt = bridge.FollowerReceipt(node, "test")
+    receipt.wait_ready(pub, timeout=4.)
+    assert 2.5 <= clock[0] < 4.
+    node.get_publishers_info_by_topic = lambda _: [ctrl, ctrl]
+    with pytest.raises(ValueError, match="回执端点未就绪"):
+        receipt.wait_ready(pub, timeout=0.)

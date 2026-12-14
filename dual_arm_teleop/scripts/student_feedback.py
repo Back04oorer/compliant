@@ -1,4 +1,5 @@
 """One recent, receive-only snapshot of the NERO V112 follower, in SI units."""
+from bisect import bisect_left
 from collections import deque
 from dataclasses import dataclass
 import math
@@ -126,10 +127,50 @@ def _decode(frames, velocity, start, targets, j6_current, stream_mode):
                     mode_detail=f"ctrl=0x{ctrl:02x} motion=0x{motion:02x} stream={stream_mode} "
                                 f"drives={[hex(x) for x in drives]} grip=0x{grip:02x}")
 
+class JointTimeline:
+    """Time-align independent encoder and width packets to a camera frame."""
+    def __init__(self):
+        self.samples = {i: deque(maxlen=128) for i in (*JOINT_IDS, 0x2A8)}
+        self.changed = threading.Condition()
+
+    def append(self, ident, stamp, values):
+        with self.changed:
+            series = self.samples[ident]
+            if series and stamp <= series[-1][0]:
+                return
+            series.append((stamp, values))
+            self.changed.notify_all()
+
+    def at(self, stamp, timeout=.015):
+        # A color frame can arrive just before the next encoder sample. Wait
+        # only on the vision thread. Do not extrapolate or reuse a stale pose.
+        with self.changed:
+            ready = self.changed.wait_for(
+                lambda: all(s and s[-1][0] >= stamp for s in self.samples.values()), timeout)
+            if not ready:
+                raise ValueError("图像时刻尚无对应的 CAN 反馈")
+            values = []
+            for series in self.samples.values():
+                if stamp < series[0][0]:
+                    raise ValueError("图像时间早于 CAN 记录")
+                i = bisect_left(series, (stamp,))
+                end, right = series[i]
+                if end == stamp:
+                    values.extend(right)
+                    continue
+                start, left = series[i-1]
+                if end-start > .15:
+                    raise ValueError("图像时刻的 CAN 反馈中断")
+                fraction = (stamp-start)/(end-start)
+                values.extend(a+(b-a)*fraction for a, b in zip(left, right))
+        return [x*math.pi/180000 for x in values[:7]], values[7]/1e6
+
+
 class LiveFeedback:
     """Latest complete CAN state. Kernel timestamps keep a delayed reader from reviving stale frames."""
 
-    def __init__(self, interface, *, js_percent=3):
+    def __init__(self, interface, *, js_percent=3, timeline=None):
+        self.timeline = timeline
         self.js_percent = js_percent
         self.interface = interface
         self.state = self.error = None
@@ -187,6 +228,8 @@ class LiveFeedback:
                     frames[ident], stamps[ident] = data, t
                     if ident in history:
                         values = struct.unpack(">ii", data)[:1 if ident == JOINT_IDS[-1] else 2]
+                        if self.timeline is not None:
+                            self.timeline.append(ident, t, values)
                         samples = history[ident]
                         samples.append((t, values))
                         while len(samples) > 1 and samples[1][0] <= t-.025:
@@ -196,6 +239,10 @@ class LiveFeedback:
                             velocity[ident] = [(b-a)/dt for a,b in zip(samples[0][1], values)]
                         else:
                             velocity.pop(ident, None)
+                    elif self.timeline is not None and ident == 0x2A8:
+                        width, = struct.unpack(">i", data[:4])
+                        if 0 <= width <= 100000:
+                            self.timeline.append(ident, t, (width,))
                     if (t-last >= .004 and len(stamps) == len(REQUIRED) and len(velocity) == 4
                             and t-min(stamps.values()) < .12):
                         state = _decode(frames, velocity, min(stamps.values()), {}, None, stream.mode(t))

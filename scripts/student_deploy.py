@@ -1,4 +1,5 @@
 """Run Student using the right follower already started by teleop."""
+import argparse
 from contextlib import contextmanager
 import fcntl
 import os
@@ -19,7 +20,7 @@ from std_srvs.srv import SetBool
 from student_feedback import snapshot
 from student_right_bridge import CMD, MUX, NS, bound_interface, connect_sender, mux_identity, preflight, probe_follower, require_follower
 from student_js_home import TRAINING_WIDTH, prepare_start, check_home
-from student_start_pose import training_goal
+from student_start_pose import TOPCAM_SCENE, training_goal
 
 ROOT = Path(__file__).resolve().parents[1]
 LAUNCH = ROOT / "scripts/student_right"
@@ -28,7 +29,9 @@ LAUNCH = ROOT / "scripts/student_right"
 @contextmanager
 def preview_process(env):
     args = [LAUNCH, "preview", "--after-homing"]
-    if env.get("BRIAN_STUDENT_MIT") == "1":
+    if env.get("BRIAN_STUDENT_TOPCAM"):
+        args.extend(["--topcam", env["BRIAN_STUDENT_TOPCAM"]])
+    elif env.get("BRIAN_STUDENT_MIT") == "1":
         args.append("--mit-sysid")
     proc = subprocess.Popen(args, start_new_session=True,
                             stdin=subprocess.DEVNULL, env=env)
@@ -56,35 +59,68 @@ def preview_process(env):
         proc.wait(timeout=2)
 
 
-def check_mit_follower(node):
-    """Read, never tune, the running follower before taking over the mux."""
+def check_parameters(node, name, expected):
     from rcl_interfaces.srv import GetParameters
     from rclpy.parameter import parameter_value_to_python
-    from piper_nero_teleop.student_receipt import DIRECT_MIT_PREFIX
-    expected = dict(follower_control_mode="mit_gravity", follower_mit_enable_gravity=True,
-                    control_rate=200., max_joint_step=0., gripper_range=.1, gripper_val_multiple=1.,
-                    follower_mit_kp=[8., 8., 8., 8., 6., 5., 3.],
-                    follower_mit_kd=[.8, .8, .8, .7, .5, .4, .3],
-                    follower_gravity_torque_scale=[1.]*7, student_direct_mit_prefix=DIRECT_MIT_PREFIX)
-    client = node.create_client(GetParameters, NS + "/nero_ctrl_node/get_parameters")
+    client = node.create_client(GetParameters, f"{NS}/{name}/get_parameters")
     try:
         if not client.wait_for_service(timeout_sec=2.):
-            raise ValueError("无法核对右从臂 MIT 配置")
+            raise ValueError(f"无法核对右从臂 {name} 配置")
         future = client.call_async(GetParameters.Request(names=list(expected)))
         rclpy.spin_until_future_complete(node, future, timeout_sec=2.)
-        if not future.done() or future.result() is None:
-            raise ValueError("读取 MIT 参数超时")
-        values = [parameter_value_to_python(p) for p in future.result().values]
+        response = future.result() if future.done() else None
+        if response is None:
+            raise ValueError(f"读取 {name} 参数超时")
+        values = [parameter_value_to_python(p) for p in response.values]
+        # Jazzy returns an empty response for the entire group on an undeclared parameter.
+        if len(values) != len(expected):
+            if "student_direct_mit_prefix" in expected:
+                raise ValueError("当前右从臂未确认 student_direct_mit_prefix，请使用候选目录的 right follower")
+            raise ValueError(f"右从臂 {name} 参数不全")
         for key, value in zip(expected, values, strict=True):
             if isinstance(expected[key], list):
                 value = list(value) if value is not None else None
             if value != expected[key]:
-                raise ValueError(f"右从臂 {key} 与 MIT 训练配置不匹配")
+                raise ValueError(f"右从臂 {key} 实测 {value}，MIT 采集配置要求 {expected[key]}")
     finally:
         node.destroy_client(client)
 
 
-def deploy(node, *, mit=False):
+def check_mit_follower(node, *, topcam=False):
+    """Read, never tune, the running follower before taking over the mux."""
+    try:
+        from piper_nero_teleop.student_receipt import DIRECT_MIT_PREFIX
+    except ImportError as exc:
+        raise ValueError("当前安装缺少 MIT 直发接口，请使用候选目录的驱动") from exc
+    expected = dict(follower_control_mode="mit_gravity", follower_mit_enable_gravity=True,
+                    control_rate=200., max_joint_step=0., gripper_range=.1, gripper_val_multiple=1.,
+                    follower_mit_kp=[8., 8., 8., 8., 6., 5., 3.],
+                    follower_mit_kd=[.8, .8, .8, .7, .5, .4, .3],
+                    follower_gravity_torque_scale=[1.]*7)
+    direct = dict(student_direct_mit_prefix=DIRECT_MIT_PREFIX)
+    if not topcam:
+        check_parameters(node, "nero_ctrl_node", {**expected, **direct})
+        return
+    expected.update(follower_mit_max_torque_abs=[18., 18., 18., 14., 8., 8., 8.],
+                    gripper_follow_force_default=1.5)
+    check_parameters(node, "nero_ctrl_node", expected)
+    check_parameters(node, "nero_gravity_node", dict(gravity_joint_scale=[1., .96, .97, .95, 1., 1., 1.]))
+    print(f"MIT 重力补偿 200 Hz，Kp {expected['follower_mit_kp']}，Kd {expected['follower_mit_kd']}", flush=True)
+    check_parameters(node, "nero_ctrl_node", direct)
+
+
+def check_topcam(node):
+    """Passive CAN snapshots and ROS parameter reads only. No probes or mux selection."""
+    interface = bound_interface()
+    preflight(interface, restore_gripper=True)
+    prepare_start(lambda: snapshot(interface), None, execute=False, scene_path=TOPCAM_SCENE)
+    check_mit_follower(node, topcam=True)
+    mux_identity(node, discovery_timeout=2.)
+    print("TopCam 只读检查完成，未接管右臂。")
+
+
+def deploy(node, *, mit=False, topcam=None):
+    mit = mit or bool(topcam)
     if not sys.stdin.isatty() or not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
         raise RuntimeError("请在图形桌面的终端运行 tui")
     interface = bound_interface()
@@ -108,7 +144,7 @@ def deploy(node, *, mit=False):
             rclpy.spin_once(node, timeout_sec=.1)
     preflight(interface, restore_gripper=True)
     if mit:
-        check_mit_follower(node)
+        check_mit_follower(node, topcam=bool(topcam))
         print("已核对 MIT 配置。回位沿用原流程，抓取直接使用 IK 关节目标，无起步渐变或关节步长限幅。", flush=True)
     original_mux = mux_identity(node, discovery_timeout=2.)
     probe_follower(node)
@@ -152,7 +188,8 @@ def deploy(node, *, mit=False):
         try:
             print("已连接 teleop 的 right follower。M 确认移动到训练起始姿态。", flush=True)
             arrived = prepare_start(lambda: snapshot(interface),
-                                    connect, execute=True, report=node.get_logger().info)
+                                    connect, execute=True, report=node.get_logger().info,
+                                    scene_path=TOPCAM_SCENE if topcam else None)
         finally:
             homing.destroy_node()
         if not arrived:
@@ -162,7 +199,7 @@ def deploy(node, *, mit=False):
         while selection[-1:] != [CMD] and time.monotonic() < deadline:
             rclpy.spin_once(node, timeout_sec=.05)
         check_route()
-        goal = training_goal()
+        goal = training_goal(TOPCAM_SCENE) if topcam else training_goal()
         check_home(snapshot(interface), goal, TRAINING_WIDTH)
         fd = sys.stdin.fileno()
         termios.tcflush(fd, termios.TCIFLUSH)
@@ -174,7 +211,10 @@ def deploy(node, *, mit=False):
             return
         check_route()
         check_home(snapshot(interface), goal, TRAINING_WIDTH)
-        env = dict(os.environ, BRIAN_STUDENT_MUX_ID=original_mux, BRIAN_STUDENT_MIT=str(int(mit)))
+        if topcam:
+            check_mit_follower(node, topcam=True)
+        env = dict(os.environ, BRIAN_STUDENT_MUX_ID=original_mux, BRIAN_STUDENT_MIT=str(int(mit)),
+                   BRIAN_STUDENT_TOPCAM=topcam or "")
         with preview_process(env) as preview:
             while preview.poll() is None:
                 check_route()
@@ -187,8 +227,14 @@ def deploy(node, *, mit=False):
 
 
 def main():
-    if sys.argv[1:] not in ([], ["--mit-sysid"]):
-        raise ValueError("未知 Student 部署参数")
+    parser = argparse.ArgumentParser(description=__doc__)
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--mit-sysid", action="store_true")
+    group.add_argument("--topcam", choices=("student", "04", "06"))
+    parser.add_argument("--check", action="store_true")
+    args = parser.parse_args()
+    if args.check and not args.topcam:
+        parser.error("--check 需要 --topcam")
     runtime = Path.home() / ".cache/agilx-teleop"
     runtime.mkdir(parents=True, exist_ok=True)
     with (runtime / "student_right.lock").open("a") as lock:
@@ -199,7 +245,10 @@ def main():
         rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
         node = rclpy.create_node(f"student_right_session_{os.getpid()}")
         try:
-            deploy(node, mit=sys.argv[1:] == ["--mit-sysid"])
+            if args.check:
+                check_topcam(node)
+            else:
+                deploy(node, mit=args.mit_sysid, topcam=args.topcam)
         except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
             node.get_logger().error(f"Student 部署中断：{exc}")
             raise SystemExit(1) from exc

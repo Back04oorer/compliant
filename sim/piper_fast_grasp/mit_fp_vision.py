@@ -10,7 +10,8 @@ import mujoco
 import numpy as np
 
 from .foundation_pose import BoxTracker, policy_pose
-from .mit_student import FIT_SHA256, TOPCAM_SCENE, digest, tip_kinematics
+from .mit_student import FIT_SHA256, TOPCAM_SCENE, digest
+from .mit_tracking import check_tracking, jaw_center_at, motion_seed, predict_seed
 from .run_record import write_json
 from .train_mit_student import Plant
 
@@ -65,9 +66,7 @@ class TopCamTracker(BoxTracker):
         prev = self.previous
         pose = policy_pose(T, self.transform, None if prev is None else prev[3:], self.symmetries)
         if prev is not None:
-            expected = prev[:3] if displacement is None else prev[:3]+displacement
-            if np.linalg.norm(pose[:3]-expected) > .035:
-                raise ValueError('Tracking residual over 35 mm')
+            check_tracking(pose, prev, displacement)
         self.previous = pose
         return pose, 1000*(perf_counter()-start)
 
@@ -109,19 +108,7 @@ def capture(directory):
 
 def jaw_center(env):
     q, width = env.feedback()
-    env.reference.qpos[env.qa] = q
-    env.reference.qpos[env.fingers] = [width/2, -width/2]
-    tip_kinematics(env)
-    return env.reference.site_xpos[env.tip].copy(), width
-
-
-def motion_seed(previous, rotation, delta, width):
-    """Shift only the refiner's initial guess during lift. Never publish this as a measurement."""
-    if delta[2] <= 0 or not .035 <= width <= .045:
-        return previous
-    guess = previous.clone()
-    guess[..., :3, 3] += guess.new_tensor(rotation.T @ delta)
-    return guess
+    return jaw_center_at(env, q, width), width
 
 
 def tracking_summary(rows):
@@ -166,10 +153,10 @@ def evaluate(directory, checkpoint, count, *, predict=False, residual=False, spl
                 tip, width = jaw_center(env)
                 displacement = None
                 if predict:
-                    tracker.estimator.pose_last = motion_seed(previous, tracker.transform[:3, :3],
-                                                              tip-last_tip, width)
-                    if residual and tracker.estimator.pose_last is not previous:
-                        displacement = tip-last_tip
+                    tracker.estimator.pose_last, delta = predict_seed(previous, tracker.transform[:3, :3],
+                                                                     last_tip, tip, width)
+                    if residual:
+                        displacement = delta
                 try:
                     pose, ms = tracker.estimate(displacement=displacement)
                 except ValueError as error:

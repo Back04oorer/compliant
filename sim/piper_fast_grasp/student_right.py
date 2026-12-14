@@ -31,6 +31,7 @@ from .measured_control import HOLD_SECONDS, LIFT_HEIGHT, measured_waypoint
 from .env import VerticalLift20Env
 from .foundation_pose import CUBE_SYMMETRIES, policy_pose
 from .model import D435_CUBE
+from .mit_tracking import CameraFeedback, check_tracking, predict_seed
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECKPOINT = ROOT / "outputs/pose_student/open_first_followup/student.pt"
@@ -152,14 +153,34 @@ class TrackedFrame:
     error: str = ""
     registration: int = 0
     bounds: np.ndarray | None = None
+    predicted_shift: np.ndarray | None = None
+
+
+def track_frame(tracker, frame, K, transform, previous, last_tip, feedback):
+    """Only advance the pose and FK anchors together after visual validation."""
+    tip = displacement = None
+    if feedback is not None:
+        tip, width = feedback.at(frame.stamp)
+        seed, displacement = predict_seed(tracker.est.pose_last, transform[:3, :3], last_tip, tip, width)
+        tracker.est.pose_last = seed
+    T = tracker.estimate_pose(frame.image, frame.depth, K)
+    depth_support(T, frame.depth, K)
+    pose = policy_pose(T, transform, previous[3:], CUBE_SYMMETRIES)
+    check_tracking(pose, previous, displacement)
+    frame.transform, frame.pose, frame.bounds = T, pose, tracker.bounds
+    frame.predicted_shift = displacement
+    return pose, tip
 
 
 class Vision:
-    def __init__(self, pipeline, scale, K, area, temp, *, check_mask=None, inputs_only=False, retry_tracking=False):
+    def __init__(self, pipeline, scale, K, area, temp, *, check_mask=None, inputs_only=False, retry_tracking=False,
+                 rectify=None, camera_feedback=None):
         self.pipeline, self.scale, self.K, self.area, self.temp = pipeline, scale, K, area, temp
         self.frame = self.error = None
         self.check_mask, self.inputs_only = check_mask, inputs_only
         self.retry_tracking = retry_tracking
+        self.rectify = rectify
+        self.camera_feedback = camera_feedback
         self.closed = threading.Event()
 
     def __enter__(self):
@@ -173,7 +194,7 @@ class Vision:
 
     def listen(self):
         tracker = previous = None
-        validated_seed = None
+        validated_seed = last_tip = clock_source = None
         number = registration = 0
         try:
             search = BlackCubeSearch(self.area, self.K)
@@ -181,11 +202,23 @@ class Vision:
             while not self.closed.is_set():
                 frames = self.pipeline.wait_for_frames(1000)
                 color = frames.get_color_frame()
-                arrival = color.get_frame_metadata(rs.frame_metadata_value.time_of_arrival)/1000
-                stamp = time.monotonic()-(time.time()-arrival)
+                # Global timestamps are mapped to host time by librealsense. Never
+                # subtract a device-clock timestamp directly from host wall time.
+                if (self.camera_feedback is not None
+                        and color.get_frame_timestamp_domain() == rs.timestamp_domain.global_time):
+                    timestamp, source = color.get_timestamp(), "global_time"
+                else:
+                    timestamp = color.get_frame_metadata(rs.frame_metadata_value.time_of_arrival)
+                    source = "time_of_arrival"
+                stamp = time.monotonic()-(time.time()-timestamp/1000)
+                if self.camera_feedback is not None and source != clock_source:
+                    print(f"TopCam 时间源 {source}，逐路插值 CAN 反馈", flush=True)
+                    clock_source = source
                 aligned = align.process(frames)
                 image = np.asanyarray(aligned.get_color_frame().get_data()).copy()
                 depth = np.asanyarray(aligned.get_depth_frame().get_data()).astype(np.float32)*self.scale
+                if self.rectify is not None:
+                    image, depth = self.rectify(image, depth)
                 number += 1
                 frame = TrackedFrame(number, stamp, image, depth, registration=registration)
                 if not self.inputs_only and number >= 15:
@@ -209,13 +242,8 @@ class Vision:
                                 registration += 1
                                 # Only publish a pose after tracking a subsequent RGB-D frame.
                         else:
-                            T = tracker.estimate_pose(image, depth, self.K)
-                            depth_support(T, depth, self.K)
-                            pose = policy_pose(T, self.area.base_from_camera, previous[3:], CUBE_SYMMETRIES)
-                            if np.linalg.norm(pose[:3]-previous[:3]) > .035:
-                                raise ValueError("方块跟踪发生跳变")
-                            frame.transform, frame.pose, frame.bounds = T, pose, tracker.bounds
-                            previous = pose
+                            previous, last_tip = track_frame(tracker, frame, self.K, self.area.base_from_camera,
+                                                             previous, last_tip, self.camera_feedback)
                             if self.retry_tracking:
                                 # FoundationPose replaces pose_last on every attempt, even
                                 # when the subsequent depth/jump checks reject that estimate.
@@ -227,32 +255,41 @@ class Vision:
                         if validated_seed is not None:
                             tracker.est.pose_last = validated_seed
                         else:
-                            previous = validated_seed = None
+                            previous = last_tip = validated_seed = None
                 self.frame = frame
         except Exception as exc:
             self.error = exc
 
 
-def run(check_mask=None, *, after_homing=False, mit=False):
+def run(check_mask=None, *, after_homing=False, mit=False, topcam=None, window=None):
     binding = os.environ["NERO_RIGHT_FOLLOWER_CAN"]
     if not binding.startswith("serial:"):
         raise ValueError("右从臂需要 USB 序列号绑定")
     if check_mask is None and not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
         raise ValueError("请在图形桌面的终端运行 tui，以便查看跟踪和控制部署")
     interface = resolve_can(binding[7:])
-    serial = json.loads(CALIBRATION.read_text())["camera"]["serial"]
-    if mit:
+    camera = None
+    if topcam:
+        from .topcam_deploy import SERIAL
+        serial = SERIAL
+        checkpoint, ctrl, camera = topcam
+        mit = True
+    else:
+        serial = json.loads(CALIBRATION.read_text())["camera"]["serial"]
+    if mit and not topcam:
         from . import mit_student
         checkpoint = mit_student.CHECKPOINT
         ctrl = mit_student.MitStudent(mit_student.load(checkpoint))
-    else:
+    elif not mit:
         checkpoint = CHECKPOINT
         ctrl = Controller()
     print(f"右从臂 {binding} → {interface}，D435i {serial}", flush=True)
     print(f"Student 权重 {checkpoint.relative_to(ROOT)}", flush=True)
-    label = "MIT 辨识版" if mit else "JS 先张爪版"
+    label = "TopCam" if topcam else ("MIT 辨识版" if mit else "JS 先张爪版")
     hz = ctrl.control_hz if mit else round(1/PERIOD)
-    print(f"自动跟踪黄框内的黑块，{label} Student 按 {hz} Hz 从实测关节做 IK。READY 后 N 走 {BATCH_SIZE} 步，G 连续，S 用 MIT 保持末条七轴和开度目标，Q 退出。", flush=True)
+    controls = (f"READY 后 N 走 {BATCH_SIZE} 步，G 连续，S 用 MIT 保持末条七轴和开度目标，Q 退出。"
+                if after_homing else "只读预览，Q 退出。")
+    print(f"自动跟踪黄框内的黑块，{label} Student 按 {hz} Hz 从实测关节做 IK。{controls}", flush=True)
     pipeline, config = rs.pipeline(), rs.config()
     config.enable_device(serial)
     config.enable_stream(rs.stream.color, 640, 480, rs.format.bgr8, 30)
@@ -260,19 +297,34 @@ def run(check_mask=None, *, after_homing=False, mit=False):
     with ExitStack() as stack:
         profile = pipeline.start(config)
         stack.callback(pipeline.stop)
-        if not check_mask:
+        if not check_mask and window is None:
             cv2.namedWindow(WINDOW)
             stack.callback(cv2.destroyAllWindows)
         temp = stack.enter_context(tempfile.TemporaryDirectory(prefix="brian-student-"))
         intr = profile.get_stream(rs.stream.color).as_video_stream_profile().intrinsics
-        area = TrainingWorkspace.from_camera(serial, intr)
-        if area is None:
-            raise ValueError("缺少匹配当前相机的右臂标定")
-        K = np.float32([[intr.fx, 0, intr.ppx], [0, intr.fy, intr.ppy], [0, 0, 1]])
+        if camera is not None:
+            if (profile.get_device().get_info(rs.camera_info.serial_number) != serial
+                    or (intr.width, intr.height) != (640, 480)):
+                raise ValueError("实际 TopCam 序列号或分辨率不匹配")
+            K, area = camera.K, camera.area
+        else:
+            area = TrainingWorkspace.from_camera(serial, intr)
+            if area is None:
+                raise ValueError("缺少匹配当前相机的右臂标定")
+            K = np.float32([[intr.fx, 0, intr.ppx], [0, intr.fy, intr.ppy], [0, 0, 1]])
         scale = profile.get_device().first_depth_sensor().get_depth_scale()
+        camera_feedback = None
+        if camera is not None:
+            from student_feedback import JointTimeline
+            timeline = JointTimeline()
+            feedback = stack.enter_context(LiveFeedback(interface, js_percent=100, timeline=timeline))
+            camera_feedback = CameraFeedback(ctrl.env, timeline)
+        else:
+            feedback = stack.enter_context(LiveFeedback(interface, js_percent=100 if ctrl.timed else 3))
         vision = stack.enter_context(Vision(pipeline, scale, K, area, temp, check_mask=check_mask,
+                                            rectify=camera.rectify if camera is not None else None,
+                                            camera_feedback=camera_feedback,
                                             retry_tracking=after_homing))
-        feedback = stack.enter_context(LiveFeedback(interface, js_percent=100 if ctrl.timed else 3))
         trial = None
         registration = 0
         last_msg = ""
@@ -282,10 +334,11 @@ def run(check_mask=None, *, after_homing=False, mit=False):
             time.sleep(max(0., deadline-time.monotonic()))
             now = time.monotonic()
             deadline = now+1./hz  # A late cycle must never trigger a catch-up burst.
-            key = -1 if check_mask else cv2.waitKey(1) & 255
+            key = window.key() if window is not None else (-1 if check_mask else cv2.waitKey(1) & 255)
             if ord("A") <= key <= ord("Z"):
                 key += 32
-            if not check_mask and (key in (27, ord("q")) or cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1):
+            if not check_mask and (key in (27, ord("q")) or
+                                   (window is None and cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1)):
                 return
             if key == ord("s") and trial and trial.mode in ("run", "step", "verify"):
                 if trial.mode == "verify" and not feedback.read().ready:
@@ -302,6 +355,9 @@ def run(check_mask=None, *, after_homing=False, mit=False):
                 trial.stop("Tracking changed | trial ended", terminal=True)
             registration = frame.registration
             vis = frame.image.copy()
+            if frame.predicted_shift is not None:
+                cv2.putText(vis, f"FP prior {1000*np.linalg.norm(frame.predicted_shift):.1f} mm",
+                            (445, 92), cv2.FONT_HERSHEY_SIMPLEX, .48, (0, 255, 255), 1)
             label = "Auto: looking for black cube"
             reason = frame.error
             area.draw(vis, frame.transform[:3, 3] if frame.transform is not None else None)
@@ -355,7 +411,7 @@ def run(check_mask=None, *, after_homing=False, mit=False):
                     elif not after_homing:
                         result = ctrl.predict(state, frame.pose)
                         ctrl.check(state, frame.pose, result[1], result[2], area, None)
-                        label = "PREVIEW | use TUI M + RUN to deploy"
+                        label = "PREVIEW | read only" if topcam else "PREVIEW | use TUI M + RUN to deploy"
                     if result is not None:
                         action, target, tips = result
                         cube = frame.pose if frame.pose is not None else trial.last_cube_pose
@@ -389,7 +445,27 @@ def run(check_mask=None, *, after_homing=False, mit=False):
                 last_msg = ""
             if not check_mask:
                 cv2.putText(vis, label, (10,22), cv2.FONT_HERSHEY_SIMPLEX, .56, (0,255,255), 2)
-                cv2.imshow(WINDOW, vis)
+                if window is None:
+                    cv2.imshow(WINDOW, vis)
+                else:
+                    window.image = vis
+
+
+def run_topcam(policy, *, offline=False, after_homing=False):
+    from . import topcam_deploy
+    if after_homing and (offline or os.environ.get("BRIAN_STUDENT_TOPCAM") != policy
+                         or not os.environ.get("BRIAN_STUDENT_MUX_ID")):
+        raise ValueError("TopCam 策略与本次回位会话不一致")
+    bundle = topcam_deploy.load(policy, DEFAULT_MESH)
+    checkpoint, ctrl, camera = bundle
+    print(f"TopCam {policy}  {checkpoint.relative_to(ROOT)}  FoundationPose + 夹爪位移预测", flush=True)
+    topcam_deploy.offline_check(ctrl, camera)
+    if offline:
+        return
+    if not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
+        raise ValueError("请在图形桌面的终端运行 TopCam")
+    window = topcam_deploy.Window()
+    window.run(WINDOW, lambda: run(after_homing=after_homing, topcam=bundle, window=window))
 
 
 if __name__ == "__main__":
@@ -398,9 +474,18 @@ if __name__ == "__main__":
     parser.add_argument("--check-mask", type=Path, help="只读检查：用指定轮廓初始化，打印一帧动作后退出")
     parser.add_argument("--after-homing", action="store_true", help="目标跟踪就绪后自动连接本次部署驱动")
     parser.add_argument("--mit-sysid", action="store_true", help="使用单独训练的 MIT Student")
+    parser.add_argument("--topcam", choices=("student", "04", "06"))
+    parser.add_argument("--offline", action="store_true")
     try:
         args = parser.parse_args()
-        run(args.check_mask, after_homing=args.after_homing, mit=args.mit_sysid)
+        if args.topcam:
+            if args.mit_sysid or args.check_mask:
+                parser.error("--topcam 不与旧场景参数混用")
+            run_topcam(args.topcam, offline=args.offline, after_homing=args.after_homing)
+        elif args.offline:
+            parser.error("--offline 需要 --topcam")
+        else:
+            run(args.check_mask, after_homing=args.after_homing, mit=args.mit_sysid)
     except KeyboardInterrupt:
         pass
     except (OSError, ValueError, RuntimeError, cv2.error) as exc:

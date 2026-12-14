@@ -23,13 +23,14 @@ from student_joint_limits import (
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "sim/assets"
 SCENE = ROOT / "sim/piper_fast_grasp/d435_right_cube.xml"
+TOPCAM_SCENE = SCENE.with_name("d435_right_20261214.xml")
 SPEED = .12             # maximum joint reference speed, rad/s
 PATH_SPACING = .005    # maximum spacing in any joint in the collision sweep, rad
 ARRIVAL = .035          # measured per-joint tolerance, rad
 
 
-def training_goal():
-    return np.fromstring(ET.parse(SCENE).find(".//numeric[@name='home_joints']").get("data"), sep=" ")
+def training_goal(scene_path=SCENE):
+    return np.fromstring(ET.parse(scene_path).find(".//numeric[@name='home_joints']").get("data"), sep=" ")
 
 
 class CubeZoneClearanceError(ValueError):
@@ -37,9 +38,9 @@ class CubeZoneClearanceError(ValueError):
 
 
 class StartPath:
-    def __init__(self, *, reserve_cube=True):
-        scene = ET.parse(SCENE)
-        self.goal = training_goal()
+    def __init__(self, *, reserve_cube=True, scene_path=SCENE):
+        scene = ET.parse(scene_path)
+        self.goal = training_goal(scene_path)
         urdf = str(ASSETS / "agx_arm_description/nero_with_gripper.urdf")
         self.model = pin.buildModelFromUrdf(urdf)
         self.geometry = pin.buildGeomFromUrdf(self.model, urdf, pin.GeometryType.COLLISION,

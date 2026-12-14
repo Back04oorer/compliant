@@ -10,6 +10,8 @@
 
 ### TopCam 右臂抓取 · 2026-12-14
 
+**Legion 蒸馏版候选**　[现场操作及验证范围](NERO_TOPCAM_STUDENT_DEPLOY.md)。已在 Legion 的 `outputs/topcam_fp_student_20261214_100hz/` 独立安装。该目录下 `./scripts/student_right topcam check` 只读检查，`topcam deploy` 默认加载蒸馏 student。100 Hz MIT 直发，30 Hz FoundationPose 与仿真共用夹爪位移预测和残差检查，按图像时间插值 CAN。两机回放对上 135 条轨迹、29,049 步，另有 124 帧合成 RGB-D 回放通过。现场在线的从臂缺少 `student_direct_mit_prefix`，需在空载、停用旧任务后由操作员启动候选目录的右从臂。保留旧 TUI 和所有运行进程，未接管、未做真机抓取。运行前按候选清单重新核对。
+
 **FoundationPose 蒸馏**　5090 用 06/paired 的 PPO 作真值位姿 teacher，在实际 FoundationPose 估计输入上完成两轮[策略蒸馏和闭环复核](NERO_MIT_FP_DISTILL.md)。候选为 `outputs/pose_student/topcam_fp_06_distill_01/fit/student.pt`。原跟踪方式在快速抬升时连续丢失深度，两种策略都为 0/96。仿真用夹爪反馈预测跟踪初值、按预测残差检查跳变后，原 PPO 和蒸馏 student 都通过 117/144，碰桌均为 0。图像与反馈按仿真时钟同步。真实视觉时延、接触和成功率待验证，未切换真机策略。
 
 5090 已在 `d435-right-20261214` 上从随机初始化训练 [MIT 重力补偿与 100 Hz PPO](NERO_MIT_PPO.md#topcam-重建场景--2026-12-14)。MuJoCo 4.1.0 候选为 `outputs/pose_student/mit_ppo_topcam_20261214_100hz_mj410_04/student.pt`。两批独立摆位完成 159/192，成功组抬到 20 cm 中位数 0.917 秒，含 1 秒稳持共 2.011 秒。模拟部署流程通过 149/192，加入起姿、延迟与量化扰动后通过 128/192。同目录有原速双视角 `rollout.mp4` 与带重力补偿的 `scene/scene.xml`。使用仿真位姿和定位偏差，未接真机视觉或部署到 Legion。

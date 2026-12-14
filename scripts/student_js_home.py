@@ -169,8 +169,9 @@ def check_return_path(path, state, seed):
     return path.sweep(seed, path.goal, TRAINING_WIDTH)
 
 
-def prepare_start(read, connect, *, execute, confirmed=False, report=print):
-    path = StartPath()
+def prepare_start(read, connect, *, execute, confirmed=False, report=print, scene_path=None):
+    scene = {} if scene_path is None else dict(scene_path=scene_path)
+    path = StartPath(**scene)
     check_limits(path.goal, "训练起始目标")
     initial = read()
     stationary(initial, j2_entry=True)
@@ -183,7 +184,7 @@ def prepare_start(read, connect, *, execute, confirmed=False, report=print):
             raise
         # First establish whether an empty table actually resolves the block.
         # Keep this model local to the present operator-confirmed homing run.
-        path = StartPath(reserve_cube=False)
+        path = StartPath(reserve_cube=False, **scene)
         n = check_return_path(path, initial, seed)
         report(f"{exc}。移走方块后，当前张爪及回位路径通过桌面与自碰检查。")
         if input("如能安全移走黑块，请清空摆放区、确认空夹并将手撤离；"
@@ -192,10 +193,11 @@ def prepare_start(read, connect, *, execute, confirmed=False, report=print):
         cleared_cube = True
     print("实测 J1–J7（度）", np.round(np.degrees(initial.q), 2), flush=True)
     print("目标 J1–J7（度）", np.round(np.degrees(path.goal), 2), flush=True)
+    if not execute:
+        print(f"只读回位检查通过，共 {n} 个姿态，当前开度 {initial.width*1000:.1f} mm。", flush=True)
+        return
     print(f"M 将空夹爪从 {initial.width*1000:.1f} mm 调到 76 mm，再七轴同步回位。"
           f"路径检查 {n} 个姿态，速度设置 3%，到位切回 MIT。", flush=True)
-    if not execute:
-        return
     if not sys.stdin.isatty():
         raise ValueError("请在交互终端运行")
     if (cleared_cube or not confirmed) and input("确认空夹、路径清空。输入 M 开始，运动中按 S 停止 > ").strip().upper() != "M":
