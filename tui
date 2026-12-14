@@ -181,24 +181,22 @@ record_right_gripper() (
 record_menu() {
   printf '\n录制 · 只读监听右从臂\n'
   echo '  1. 夹爪原始数据（MCAP，按 q 保存退出）'
-  echo "  2. NEXT 动作示范与录制（H5，监听 ${1:-MIT}，R 准备，Q 保存退出）"
-  echo '  m. 切换 NEXT 监听模式 MIT / JS'
+  echo "  2. NEXT 动作示范与录制（H5，监听 MIT，R 准备，Q 保存退出）"
   echo '  b. 返回主菜单'
 }
 
 record_session() {
-  local choice mode=mit
+  local choice
   while true; do
     check_follower
-    record_menu "${mode^^}"
+    record_menu
     read -rp '录制 > ' choice || exit 0
     case "$choice" in
       1) record_right_gripper || continue ;;
-      2) ../scripts/nero_next record --mode "$mode" || continue ;;
-      m|M) if [[ "$mode" == mit ]]; then mode=js; else mode=mit; fi ;;
+      2) ../scripts/nero_next record || continue ;;
       b|B) return 0 ;;
       q|Q) exit 0 ;;
-      *) echo '请输入 1、2、m 或 b。' ;;
+      *) echo '请输入 1、2 或 b。' ;;
     esac
   done
 }

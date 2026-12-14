@@ -7,7 +7,7 @@ import h5py
 import numpy as np
 import yaml
 
-from .stream import FIELDS, GAIN, HISTORY, PERIOD, SCHEMA
+from .stream import FIELDS, GAIN, HISTORY, MODE, PERIOD, SCHEMA
 
 KEYS = (*FIELDS, "motor_current_a")
 SOURCE = "philiphan0109/factr2_next@0df02c5b26e33911078152b6c587d6e8a160d279"
@@ -15,6 +15,8 @@ TRAIN_YAML = Path(__file__).parent/"vendor/factr2_next/config/train.yaml"
 
 
 def profile(mode, binding):
+    if mode != MODE:
+        raise ValueError("NEXT 仅支持 MIT")
     return dict(nero_schema=SCHEMA, mode=mode, binding=binding, hz=100, source=SOURCE)
 
 
@@ -106,7 +108,7 @@ def train_model(files, output, metadata, epochs, device):
     from factr2_next.training import train
 
     if not files:
-        raise ValueError("没有录制数据，请先录制同一模式的无接触轨迹")
+        raise ValueError("没有录制数据，请先录制 MIT 无接触轨迹")
     if epochs < 1:
         raise ValueError("训练轮数必须为正")
     sizes = [inspect_file(path, metadata) for path in files]

@@ -16,28 +16,23 @@ from next_nero.guide import DemoClock, MOVES, LOOP, accepted, cue
 from next_nero.ranges import JointRanges, summary
 from next_nero.pipeline import Monitor, Recording, inspect_file, profile, train_model
 from next_nero.stream import Decoder, GAIN, MOTOR_IDS, PERIOD, RAD, MotionStart
-from student_feedback import JOINT_IDS, JS_TARGETS, MIT_TARGETS
+from student_feedback import JOINT_IDS, MIT_TARGETS
 
 
-def packets(k, mode):
+def packets(k):
     pos = [(i+1)*1000 + (i+1)*k for i in range(7)] + [0]
     for j, ident in enumerate(JOINT_IDS):
         yield ident, struct.pack(">ii", *pos[j*2:j*2+2])
     for j, ident in enumerate(MOTOR_IDS):
         yield ident, struct.pack(">hhi", 0, (-1)**j*(j*100+180+k%70), 0)
-    if mode == "mit":
-        for j, ident in enumerate(MIT_TARGETS):
-            yield ident, struct.pack(">H6x", 33000+j*30+k)
-    else:
-        yield 0x151, bytes((1, 1, 100, 0xad, 0, 0, 0, 0))
-        for j, ident in enumerate(JS_TARGETS):
-            yield ident, struct.pack(">ii", *[v+20 for v in pos[j*2:j*2+2]])
+    for j, ident in enumerate(MIT_TARGETS):
+        yield ident, struct.pack(">H6x", 33000+j*30+k)
 
 
-def samples(decoder, start=0, stop=100, mode="mit", omit=()):
+def samples(decoder, start=0, stop=100, omit=()):
     result = []
     for k in range(start, stop):
-        for j, (ident, data) in enumerate(packets(k, mode)):
+        for j, (ident, data) in enumerate(packets(k)):
             if ident not in omit:
                 sample = decoder.feed((k+1)*PERIOD+j*50000, ident, data)
                 if sample is not None:
@@ -47,14 +42,34 @@ def samples(decoder, start=0, stop=100, mode="mit", omit=()):
 
 class NextTest(unittest.TestCase):
     def test_estimation_menu_does_not_record(self):
-        args = SimpleNamespace(mode="mit")
+        args = SimpleNamespace()
         actions = []
         with patch("builtins.input", side_effect=["2", "1", "m", "3", "4", "5", "6", "b"]), \
-                patch("builtins.print"), \
-                patch.object(cli, "execute", lambda a: actions.append((a.action, a.mode))):
+                patch("builtins.print") as output, \
+                patch.object(cli, "execute", lambda a: actions.append(a.action)):
             cli.menu(args)
-        self.assertEqual(actions, [("check", "mit"), ("train", "js"), ("monitor", "js"),
-                                   ("preview", "js"), ("coverage", "js")])
+        self.assertEqual(actions, ["check", "train", "monitor", "preview", "coverage"])
+        self.assertNotIn("切换监听模式", str(output.call_args_list))
+        self.assertNotIn("JS", str(output.call_args_list))
+
+    def test_only_mit_is_accepted(self):
+        with self.assertRaises(ValueError):
+            Decoder("js")
+        with self.assertRaises(ValueError):
+            profile("js", "fixture")
+        with patch("sys.argv", ["nero_next", "record", "--mode", "js"]), \
+                patch("sys.stderr"), patch.object(cli, "execute") as execute:
+            with self.assertRaises(SystemExit) as err:
+                cli.main()
+            self.assertEqual(err.exception.code, 2)
+            execute.assert_not_called()
+        for flags in ([], ["--mode", "mit"]):
+            with patch("sys.argv", ["nero_next", "record", "--root", "fixture", *flags]), \
+                    patch.object(cli, "observe") as observe:
+                cli.main()
+                _, root, meta = observe.call_args.args
+                self.assertEqual(root, Path("fixture/mit"))
+                self.assertEqual(meta["mode"], "mit")
 
     def test_guide_loop(self):
         self.assertEqual(len(MOVES), 10)
@@ -116,7 +131,7 @@ class NextTest(unittest.TestCase):
             np.testing.assert_allclose(angles, [[0.]*7, [39.]*7, [8.]*7], atol=1.e-5)
 
     def test_offline_preview(self):
-        args = SimpleNamespace(action="preview", mode="mit", root=Path("."), text=False, seconds=None)
+        args = SimpleNamespace(action="preview", root=Path("."), text=False, seconds=None)
         with patch.object(cli, "listen") as listen, patch.object(cli, "Recording") as log, \
                 patch.object(cli, "keyboard", return_value=nullcontext(None)), \
                 patch.object(cli, "Guide") as gui:
@@ -160,7 +175,7 @@ class NextTest(unittest.TestCase):
             self.assertIsNone(gate.feed((i*PERIOD, np.zeros((5, 7)))))
 
     def test_quit_or_cancel_during_rehearsal_does_not_open_a_file(self):
-        args = SimpleNamespace(action="record", mode="mit", text=False, seconds=None)
+        args = SimpleNamespace(action="record", text=False, seconds=None)
         rows = samples(Decoder("mit"))
         still = [(t, rows[0][1]) for t, _ in rows]
         with patch.object(cli, "keyboard", return_value=nullcontext(None)), \
@@ -174,7 +189,7 @@ class NextTest(unittest.TestCase):
             log.assert_not_called()
 
     def guided_recording(self, rows, keys):
-        args = SimpleNamespace(action="record", mode="mit", text=False, seconds=None)
+        args = SimpleNamespace(action="record", text=False, seconds=None)
         meta = profile("mit", "fixture")
         with tempfile.TemporaryDirectory() as tmp, \
                 patch.object(cli, "keyboard", return_value=nullcontext(None)), \
@@ -284,31 +299,38 @@ class NextTest(unittest.TestCase):
                 self.assertFalse(mask & socket.CAN_ERR_FLAG)
                 self.assertEqual(mask, 0xC00007FF)
 
-    def test_read_both_command_modes(self):
-        for mode in ("mit", "js"):
-            rows = samples(Decoder(mode), mode=mode)
-            self.assertEqual(len(rows), 97)
-            t, a = rows[0]
-            self.assertEqual(t, 4*PERIOD)
-            self.assertEqual(a.shape, (5, 7))
-            np.testing.assert_allclose(a[0], np.arange(1,8)*1002*RAD, atol=1e-7)
-            np.testing.assert_allclose(a[1], np.arange(1,8)*100*RAD, atol=1e-7)
-            np.testing.assert_allclose(a[4], [(-1)**j*(.182+j*.1) for j in range(7)], atol=1e-6)
-            np.testing.assert_allclose(a[3], a[4]*GAIN, atol=1e-6)
-            target = ((33002+np.arange(7)*30)*25/65535-12.5 if mode == "mit" else a[0]+20*RAD)
-            np.testing.assert_allclose(a[2], target, atol=1e-6)
+    def test_read_mit_commands(self):
+        rows = samples(Decoder())
+        self.assertEqual(len(rows), 97)
+        t, a = rows[0]
+        self.assertEqual(t, 4*PERIOD)
+        self.assertEqual(a.shape, (5, 7))
+        np.testing.assert_allclose(a[0], np.arange(1,8)*1002*RAD, atol=1e-7)
+        np.testing.assert_allclose(a[1], np.arange(1,8)*100*RAD, atol=1e-7)
+        np.testing.assert_allclose(a[4], [(-1)**j*(.182+j*.1) for j in range(7)], atol=1e-6)
+        np.testing.assert_allclose(a[3], a[4]*GAIN, atol=1e-6)
+        target = (33002+np.arange(7)*30)*25/65535-12.5
+        np.testing.assert_allclose(a[2], target, atol=1e-6)
 
     def test_missing_or_wrong_mode(self):
         for missing in [JOINT_IDS[-1], MOTOR_IDS[4], MIT_TARGETS[2]]:
             self.assertFalse(samples(Decoder("mit"), omit=[missing]))
-        self.assertFalse(samples(Decoder("mit"), mode="js"))
-        self.assertFalse(samples(Decoder("js"), mode="mit"))
-        self.assertFalse(samples(Decoder("js"), mode="js", omit=[0x151]))
-        d = Decoder("mit")
+        d = Decoder()
         samples(d, stop=30)
         self.assertLessEqual(len(samples(d, 30, 80, omit=[MOTOR_IDS[3]])), 2)
-        self.assertFalse(samples(d, 80, 110, mode="js"))
-        self.assertTrue(samples(d, 110, 160))
+        self.assertTrue(samples(d, 80, 110))
+
+    def test_foreign_command_discards_previous_and_partial_targets(self):
+        for ident, raw in [(0x151, bytes((1, 1, 100, 0xad, 0, 0, 0, 0))), (0x155, bytes(8))]:
+            d = Decoder()
+            self.assertTrue(samples(d, stop=30))
+            stamp = 30*PERIOD + 1_000_000
+            d.feed(stamp, MIT_TARGETS[0], bytes(8))
+            d.feed(stamp, ident, raw)
+            for target in MIT_TARGETS[1:]:
+                d.feed(stamp, target, bytes(8))
+            self.assertFalse(samples(d, 30, 35, omit=MIT_TARGETS))
+            self.assertTrue(samples(d, 35, 45))
 
     def test_record_train_reload_and_stream(self):
         from factr2_next.inference.offline_eval import predict_sequence
@@ -328,9 +350,12 @@ class NextTest(unittest.TestCase):
             log.close()
             self.assertEqual(log.dropped, 15)
             self.assertEqual(inspect_file(log.path, meta), (324,226))
+            with h5py.File(log.path, "r+") as f:
+                f.attrs["mode"] = "js"
             with self.assertRaises(ValueError):
-                inspect_file(log.path, profile("js", "fixture"))
-            with h5py.File(log.path) as f:
+                inspect_file(log.path, meta)
+            with h5py.File(log.path, "r+") as f:
+                f.attrs["mode"] = "mit"
                 self.assertEqual(len(f), 2)
                 arrays = {k:f["ep_0000"][k]["data"][:] for k in FIELDS}
             run = train_model([log.path], root/"models", meta, 1, "cpu")
