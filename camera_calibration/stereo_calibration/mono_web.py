@@ -10,7 +10,7 @@ from typing import Literal
 
 import cv2
 import uvicorn
-from fastapi import HTTPException
+from fastapi import Header, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
@@ -34,37 +34,51 @@ class RGBController:
         self.camera = ExitStack()
         self.lock = threading.Lock()
         self.read = self.session = None
+        self.preview_owner = None
         self.last = 0.0
 
     def close(self):
         self.read = None
-        if self.session:
+        if self.session and not self.preview_owner:
             self.session.set_running(False)
+        self.preview_owner = None
         self.camera.close()
 
     def release_if_idle(self):
         with self.lock:
-            if self.read and time.monotonic() - self.last > 45:
+            timeout = 6 if self.preview_owner else 45
+            if self.read and time.monotonic() - self.last > timeout:
                 self.close()
 
-    def command(self, action):
+    def command(self, action, preview=None):
         with self.lock:
+            # A pen tab may only view frames. It must never start a collection,
+            # feed another tab's RGB fit, or close somebody else's stream.
+            if preview and action not in ("open", "frame", "close"):
+                raise ValueError("笔尖预览仅支持查看画面。")
+            if self.read and self.preview_owner != preview:
+                raise ValueError("其他页面正在使用相机，请先在该页关闭预览。")
             picture = None
             try:
                 if action == "open" and not self.read:
                     info, self.read = self.camera.enter_context(self.source(self.serial))
-                    self.session = MonoSession(self.output, info)
+                    self.preview_owner = preview
+                    if not preview:
+                        self.session = MonoSession(self.output, info)
                 elif action == "close":
                     self.close()
                 elif self.read and action in ("start", "pause"):
                     self.session.set_running(action == "start")
                 elif self.read and action == "frame":
                     number, image = self.read()
-                    preview = self.session.process(number, image, time.monotonic())
-                    picture = base64.b64encode(cv2.imencode(".jpg", preview)[1]).decode()
-                    if self.session.complete:
+                    if not preview:
+                        image = self.session.process(number, image, time.monotonic())
+                    picture = base64.b64encode(cv2.imencode(".jpg", image)[1]).decode()
+                    if not preview and self.session.complete:
                         self.close()
                 self.last = time.monotonic()
+                if preview:
+                    return {"connected": bool(self.read), "image": picture, "pen_preview": True}
                 status = self.session.state() if self.session else {}
                 return dict(status, serial=self.serial, connected=bool(self.read), image=picture)
             except Exception:
@@ -89,7 +103,7 @@ def create_rgb_app(serial, output, port, source=open_color, *, pen=None):
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-            await asyncio.to_thread(controller.command, "close")
+            await asyncio.to_thread(controller.close)
 
     app = local_app("RealSense RGB", "realsense.html", port, lifespan)
 
@@ -128,9 +142,12 @@ def create_rgb_app(serial, output, port, source=open_color, *, pen=None):
                 raise HTTPException(409, str(error)) from error
 
     @app.post("/api/rgb/{action}")
-    def command(action: Literal["state", "open", "start", "pause", "close", "frame"]):
+    def command(
+        action: Literal["state", "open", "start", "pause", "close", "frame"],
+        x_pen_preview: str | None = Header(None, min_length=1, max_length=64),
+    ):
         try:
-            return controller.command(action)
+            return controller.command(action, x_pen_preview)
         except ImportError as error:
             raise HTTPException(503, "缺少 RealSense SDK，请用 --extra realsense 启动。") from error
         except (OSError, RuntimeError, ValueError, cv2.error) as error:
