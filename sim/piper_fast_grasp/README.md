@@ -25,6 +25,10 @@ MUJOCO_GL=egl python3 -m sim.piper_fast_grasp.train --live --steps 512 --envs 1 
 
 需要浏览器回放时，在训练参数中加入 `--rollout-save-steps 512` 并安装 FFmpeg。已有 Pose 检查点可通过 `--resume` 续训，或通过演示脚本的 `--policy` 查看策略执行。
 
+### NERO 七轴辨识后的 MIT PPO
+
+[随机初始化的 MIT PPO](../../docs/NERO_MIT_PPO.md) 使用 12 维输入、五维动作、实测状态 IK 和 1 秒稳持判据。训练入口为 `python -m sim.piper_fast_grasp.mit_ppo`。复用 v5 的推理接口，权重单独保存。
+
 ### Brian 右臂的实测关节反馈 PPO
 
 本节和下一节使用 Legion 的实测摆位与本机夹爪标定 `config/student_right_gripper.json`。在项目根目录运行。此入口在 CPU MuJoCo 中按实测关节角计算 IK，与 TUI 的 G 共用关节和开度限速。策略第五维直接给出总开度。每个回合最多 12 秒，验收要求黑块相对静置位置抬升 0.20 m、双指内侧独立支撑、相对夹爪滑移不超过 3 mm，连续 1 秒。训练和验证使用按 30 Hz 更新的仿真位姿。实机使用 FoundationPose。

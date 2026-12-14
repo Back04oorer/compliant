@@ -1,0 +1,398 @@
+"""On-policy PPO from random weights for the identified 50 Hz MIT grasp task."""
+import argparse
+from concurrent.futures import ProcessPoolExecutor
+import ctypes
+import json
+import math
+import multiprocessing as mp
+from pathlib import Path
+from time import monotonic
+from types import SimpleNamespace
+
+import mujoco
+import numpy as np
+import torch
+from torch import nn
+
+from .mit_student import (D435_CUBE, FEATURES, FIT_SHA256, PROFILE, URDF, MitStudent,
+                          digest, load, network)
+from .run_record import record_run, write_json, write_status
+from .student_trial import PERIOD, mit_waypoint
+from .train_mit_student import Plant, physical_weights
+
+# Unit conversion for the Gaussian and its loss only. No tanh or Cartesian clip.
+UNITS = (.030, .030, .045, .18, 1.)
+NOISE = (.31, .31, .68, .42, .28)
+GAMMA = .993
+LAMBDA = .95
+
+
+class Sampler(Plant):
+    """Call the same MuJoCo library from C for the inner contact loop."""
+    def __init__(self, path):
+        super().__init__()
+        lib = ctypes.CDLL(str(path.resolve()))
+        if (lib.compiled_version() != mujoco.mj_version() or self.model.opt.timestep != .001
+                or PERIOD != .020 or self.lift_target != .2):
+            raise ValueError('Sampling library or task version mismatch')
+        self.advance = lib.advance
+        self.advance.argtypes = [ctypes.c_void_p]*4 + [ctypes.c_double]*2
+        self.advance.restype = None
+        self.ids = np.array([self.box, self.box_body, self.table, self.tip, *self.pads,
+                             *self.pad_sites, *self.jaws], dtype=np.int32)
+
+    def reset(self, **kwargs):
+        result = super().reset(**kwargs)
+        self.metrics = np.zeros(20)
+        self.metrics[0] = self.jaw_target
+        return result
+
+    def step(self, action):
+        d, m, s = self.data, self.model, self.metrics
+        self._arm_control(self.target[:7])
+        self.advance(m._address, d._address, self.ids.ctypes.data, s.ctypes.data,
+                     self.target[7]/2, self.start_z)
+        if not np.isfinite(d.qpos).all() or any(w.number for w in d.warning):
+            raise RuntimeError('Unstable dynamics')
+        self.steps += 1
+        self.jaw_target, self.grip_duration = s[0], s[1]*.001
+        if s[2] and self.first_grasp_s is None:
+            self.first_grasp_s = self.steps*PERIOD
+        self.top_touch, self.table_touch, self.best_lift = bool(s[3]), bool(s[4]), s[5]
+        if s[6] and self.first_height_s is None:
+            self.first_height_s = self.steps*PERIOD
+        self.still_duration, self.best_hold_s = s[7]*.001, s[8]*.001
+        if s[9]:
+            self.finish_s = round((self.steps-1)*PERIOD+s[9]*.001, 6)
+        self.best_distance = min(self.best_distance, self._alignment_error())
+        p = d.xpos[self.box_body]
+        lost = p[2] < self.surface-.04 or np.any(p[:2] <= self.xy_min) or np.any(p[:2] >= self.xy_max)
+        self.done = self.finish_s is not None or lost or self.steps >= self.episode_steps
+        return self._observe(), 0., self.done, False, dict(lost=lost, height_m=p[2]-self.start_z)
+
+
+def initialize(gripper, fit, library=None):
+    global env
+    Plant.gripper_config = gripper
+    env = Sampler(library) if library else Plant()
+    env.apply_arm_fit(fit)
+
+
+def potential(e):
+    """Dense scores for geometry, actual two-pad contacts, lift and stillness."""
+    d = e.data
+    tip = d.site_xpos[e.tip]
+    box = d.xpos[e.box_body]
+    offset = box-tip
+    lateral = math.hypot(*offset[:2])
+    vertical = abs(offset[2])
+    # The square has four equivalent grasps. Score the nearest face normal.
+    axis = d.site_xmat[e.tip].reshape(3, 3)[:, 1]
+    local = d.xmat[e.box_body].reshape(3, 3).T @ axis
+    mismatch = min(abs(local[0]), abs(local[1]))
+    distance = math.hypot(lateral, vertical)
+    reach = (-1.6*math.asinh(lateral/.018) - 1.3*math.asinh(vertical/.035)
+             - .75*math.asinh(mismatch/.22))
+    # Reward enclosing the actual box between the inner planes of the fingers.
+    span = 2*(abs(offset @ axis) + abs(local) @ (e.box_half_extents-e.corner_radius)
+              + e.corner_radius)
+    opening = e.width
+    enclosure = math.tanh((opening-span)/.012)
+    near = math.exp(-distance/.020)
+    reach += .45*enclosure*(1-near) + 2*near + math.exp(-e._alignment_error()/.012)
+    grip = min(1., e.grip_duration/.035)
+    lift = max(0., float(box[2]-e.start_z))
+    progress = min(lift/.20, 1.)
+    steady = min(e.still_duration, 1.)
+    return (reach + grip*(1.5 + 5*math.asinh(min(lift, .20)/.012) + 12*progress)
+            + 5*steady - 60*max(0., lift-.22))
+
+
+def reward(before, after, elapsed, success, failed):
+    # Progress plus a running cost. Finishing earlier earns a larger bonus.
+    result = after-before - .012
+    if failed:
+        return result-2.
+    if success:
+        result += 12. + 8.*max(0., 3.-elapsed) + 6.*(elapsed <= 2.)
+    return result
+
+
+def path_cost(tips, pose):
+    """Smooth cost near a rejected segment. Does not change the IK or jaw target."""
+    cost = 0.
+    # During sampling interpolate the segment cheaply. Validation uses full FK.
+    for t in (0., .5, 1.):
+        x, y, z = tips[0] + t*(tips[1]-tips[0]) - pose[:3]
+        clearance = max(z-.035, .025-math.hypot(x, y))
+        cost = max(cost, .5-.5*math.tanh(clearance/.006))
+    return cost
+
+
+class Gaussian:
+    """Sample the raw action before mapping the jaw to the actuator protocol."""
+    def __init__(self, weights, noise):
+        self.weights, self.noise = weights, iter(noise)
+        self.units = np.asarray(UNITS, dtype=np.float32)
+
+    def __call__(self, x):
+        w1, b1, w2, b2, w3, b3 = self.weights
+        h = np.tanh(w1 @ x.numpy() + b1)
+        self.mean = w3 @ np.tanh(w2 @ h + b2) + b3
+        self.action = self.mean + next(self.noise)
+        return torch.from_numpy(self.action*self.units)
+
+
+def episode(job):
+    seed, weights, sigma, horizon, spread, weight, precision = job
+    validation = not sigma.any()
+    rng = np.random.default_rng(seed)
+    noise = rng.standard_normal((horizon, 5), dtype=np.float32)*sigma
+    actor = Gaussian(weights, noise)
+    e = env
+    e.reset(seed=seed, options={'layout_scale': spread})
+    ctrl = MitStudent(actor, e)
+    data = []
+    before = potential(e)
+    best = before
+    failed = blocked = False
+    for i in range(horizon):
+        state = SimpleNamespace(q=e.q, width=float(np.clip(e.width, 0., .1)))
+        pose = e.seen.astype(float)
+        pose[:2] += e.bias
+        if not i:
+            anchor = pose.copy()
+        try:
+            action, desired, tips = ctrl.predict(state, pose)
+        except ValueError as error:
+            if '空夹' not in str(error) and '雅可比' not in str(error) and '奇异' not in str(error):
+                raise
+            failed = True
+            r = -2.
+        else:
+            e.target = mit_waypoint(desired, e.target, state, PERIOD)
+            if precision:
+                # A nominal target can cross the table before the arm follows it.
+                invalid = any(e.table in c.geom and e.box not in c.geom for c in e.reference.contact)
+                if invalid:
+                    failed = blocked = True
+                    data.append((ctrl.features, actor.action, actor.mean, -8.))
+                    break
+            if validation:
+                state.qd = e.data.qvel[e.dofs]
+                try:
+                    ctrl.check_segment(state, pose, e.target, None, anchor)
+                except ValueError:
+                    failed = blocked = True
+                    data.append((ctrl.features, actor.action, actor.mean, -2.))
+                    break
+            ctrl.accept()
+            _, _, _, _, info = e.step(action)
+            after = potential(e)
+            failed = (e.top_touch or e.table_touch or info['lost']
+                      or info['height_m'] > .245 or e.data.site_xpos[e.tip, 2] > .33
+                      or np.linalg.norm(e.data.xpos[e.box_body, :2]-e.initial_box_xy_yaw[:2]) > .045)
+            r = reward(before, after, e.finish_s or e.steps*PERIOD, e.finish_s is not None, failed)
+            r -= .004*float(actor.action[:4] @ actor.action[:4])
+            if e.grip_duration > 0:
+                r += .12*min(1., max(0., info['height_m']/.2))
+            if weight:
+                drift = np.linalg.norm(e.data.xpos[e.box_body, :2]-e.initial_box_xy_yaw[:2])
+                r -= weight*(.85*path_cost(tips, pose) + .08*(drift/.025)**2)
+                if e.grip_duration > 0 and info['height_m'] >= .2:
+                    speed = np.linalg.norm(e.data.qvel[:3])
+                    r += weight*(.18 + .28*math.exp(-speed/.03))
+            if precision:
+                # Pay for an early stationary finish, not for staying in the air
+                # to collect more running rewards. No reference actions.
+                if e.finish_s is not None and not failed:
+                    r += 16. + 30.*max(0., 2.88-e.finish_s)
+                if failed:
+                    r -= 8.
+                if e.grip_duration > 0 and info['height_m'] >= .2:
+                    r -= .45
+                r -= .45*path_cost(tips, pose)
+            before, best = after, max(best, after)
+        data.append((ctrl.features, actor.action, actor.mean, r))
+        if e.done or failed:
+            break
+    obs, actions, means, rewards = map(np.asarray, zip(*data))
+    stats = [sum(rewards), best, e.best_distance*1000, e.first_grasp_s is not None,
+             e.best_lift*1000, e.first_height_s is not None, e.finish_s is not None and not failed,
+             failed, e.best_hold_s, len(data), blocked,
+             e.finish_s is not None and e.finish_s <= 2. and not failed]
+    return obs, actions, means, rewards, stats
+
+
+def advantages(rewards, values, ends):
+    """GAE for concatenated, complete finite-horizon episodes (including failures)."""
+    result = np.empty_like(values)
+    tail = following = 0.
+    for i in reversed(range(len(rewards))):
+        if ends[i]:
+            following = tail = 0.
+        tail = rewards[i]+GAMMA*following-values[i]+GAMMA*LAMBDA*tail
+        result[i] = tail
+        following = values[i]
+    return result
+
+
+def update(batch, actor, critic, sigma, optimizer, value_optimizer, epochs):
+    obs, actions, means, rewards, stats = zip(*batch)
+    x, a, mu, r = (np.concatenate(b).astype(np.float32) for b in (obs, actions, means, rewards))
+    ends = np.zeros(len(r), dtype=bool)
+    ends[np.cumsum(list(map(len, rewards)))-1] = True
+    x, a, mu, std = map(torch.from_numpy, (x, a, mu, sigma))
+    with torch.no_grad():
+        v = critic(x).squeeze(-1)
+        adv = torch.from_numpy(advantages(r, v.numpy(), ends))
+        returns = adv + v
+        adv = (adv-adv.mean())/(adv.std()+1e-8)
+        old = ((a-mu)/std).square().sum(-1)
+    kl = 0.
+    for _ in range(epochs):
+        for idx in torch.randperm(len(x)).split(384):
+            if kl < .024:
+                pred = actor(x[idx])
+                ratio = ((old[idx]-((a[idx]-pred)/std).square().sum(-1))*.5).exp()
+                obj = torch.minimum(ratio*adv[idx], ratio.clamp(.8, 1.2)*adv[idx])
+                optimizer.zero_grad()
+                (-obj.mean()).backward()
+                nn.utils.clip_grad_norm_(actor.parameters(), 1., error_if_nonfinite=True)
+                optimizer.step()
+            loss = (critic(x[idx]).squeeze(-1)-returns[idx]).square().mean()
+            value_optimizer.zero_grad()
+            loss.backward()
+            nn.utils.clip_grad_norm_(critic.parameters(), 2., error_if_nonfinite=True)
+            value_optimizer.step()
+        with torch.no_grad():
+            kl = float(.5*((actor(x)-mu)/std).square().sum(-1).mean())
+    return len(x), kl, np.mean(stats, axis=0)
+
+
+def save(path, payload):
+    tmp = path.with_suffix('.tmp')
+    torch.save(payload, tmp)
+    tmp.replace(path)
+
+
+def export(actor, steps):
+    return dict(profile=PROFILE, fit_sha256=FIT_SHA256, scene=digest(D435_CUBE), urdf=digest(URDF),
+                algorithm='PPO', steps=steps, actor=physical_weights(actor, torch.tensor(UNITS)))
+
+
+def ppo_actor(path):
+    """Reopen only an exported PPO from this dynamics profile in Gaussian units."""
+    if torch.load(path, map_location='cpu', weights_only=True).get('algorithm') != 'PPO':
+        raise ValueError('Expected an MIT PPO checkpoint')
+    actor = load(path).train()
+    with torch.no_grad():
+        actor[-1].weight.div_(torch.tensor(UNITS)[:, None])
+        actor[-1].bias.div_(torch.tensor(UNITS))
+    return actor
+
+
+def train(pool, cfg, out):
+    torch.manual_seed(cfg['seed'])
+    precision = cfg['refine_ppo'] is not None
+    if precision:
+        actor = ppo_actor(cfg['refine_ppo'])
+    else:
+        actor = network()
+        nn.init.orthogonal_(actor[-1].weight, gain=.02)
+        nn.init.zeros_(actor[-1].bias)
+    critic = nn.Sequential(nn.Linear(FEATURES, 96), nn.Tanh(), nn.Linear(96, 96), nn.Tanh(),
+                           nn.Linear(96, 1))
+    opt = torch.optim.Adam(actor.parameters(), lr=cfg['lr'], eps=1e-5)
+    vopt = torch.optim.Adam(critic.parameters(), lr=.002)
+    steps = iteration = 0
+    best = None
+    save(out/'initial.pt', export(actor, 0))
+    start = monotonic()
+    while steps < cfg['steps']:
+        fraction = steps/cfg['steps']
+        std = max(.065, 1.-fraction*1.1)
+        spread = min(1., .40+fraction*4.)
+        weights = [p.detach().numpy() for p in actor.parameters()]
+        weight = min(1., max(0., (fraction-.10)/.2))
+        if precision:
+            std, spread, weight = .13-.10*fraction, 1., 1.
+        sigma = (np.asarray(NOISE)*std).astype(np.float32)
+        opt.param_groups[0]['lr'] = cfg['lr']*std
+        jobs = [(cfg['seed']*100000 + iteration*cfg['episodes']+i, weights, sigma,
+                 cfg['horizon'], spread, weight, precision) for i in range(cfg['episodes'])]
+        batch = list(pool.map(episode, jobs))
+        count, kl, stats = update(batch, actor, critic, sigma, opt, vopt, cfg['epochs'])
+        steps += count
+        iteration += 1
+        names = ('reward', 'score', 'distance_mm', 'grasp', 'lift_mm', 'height', 'success',
+                 'failed', 'hold', 'length', 'blocked', 'under2')
+        row = dict(iteration=iteration, steps=steps, fps=round(steps/(monotonic()-start)),
+                   kl=round(kl, 5), noise=round(std, 3), spread=round(spread, 3),
+                   **dict(zip(names, np.round(stats, 4).tolist())))
+        print(json.dumps(row), flush=True)
+        with (out/'metrics.jsonl').open('a') as f:
+            f.write(json.dumps(row)+'\n')
+        write_status(out, 'training', **row)
+        if iteration == 1 or iteration % cfg['eval_every'] == 0 or steps >= cfg['steps']:
+            weights = [p.detach().numpy() for p in actor.parameters()]
+            jobs = [(212000+i, weights, np.zeros(5, np.float32), cfg['horizon'], 1., 1., precision)
+                    for i in range(cfg['validation'])]
+            records = np.asarray([result[-1] for result in pool.map(episode, jobs)])
+            score = records.mean(axis=0)
+            selection = (score[6], score[11], score[5], score[4], score[3], score[0])
+            val = dict(steps=steps, **dict(zip(names, np.round(score, 4).tolist())))
+            print('validation', json.dumps(val), flush=True)
+            with (out/'validation.jsonl').open('a') as f:
+                f.write(json.dumps(val)+'\n')
+            if best is None or selection > best:
+                best = selection
+                save(out/'student.pt', export(actor, steps))
+                write_json(out/'selection.json', val)
+            save(out/'latest.pt', dict(actor=actor.state_dict(), critic=critic.state_dict(),
+                                       optimizer=opt.state_dict(), value_optimizer=vopt.state_dict(),
+                                       steps=steps, iteration=iteration, rng=torch.get_rng_state()))
+    write_status(out, 'trained', steps, iteration=iteration, sha256=digest(out/'student.pt'))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--library', type=Path)
+    parser.add_argument('--refine-ppo', type=Path, help='Optional second phase from this run’s PPO export')
+    parser.add_argument('--fit', type=Path, default=Path('outputs/mit_sysid/next_20261214_121443/fit.json'))
+    parser.add_argument('--gripper', type=Path, default=Path('outputs/mit_sysid/grasp_open_first_121443/legion/student_right_gripper.json'))
+    parser.add_argument('--workers', type=int, default=12)
+    parser.add_argument('--episodes', type=int, default=24)
+    parser.add_argument('--horizon', type=int, default=144)
+    parser.add_argument('--epochs', type=int, default=5)
+    parser.add_argument('--lr', type=float, default=.00055)
+    parser.add_argument('--seed', type=int, default=121445)
+    parser.add_argument('--eval-every', type=int, default=10)
+    parser.add_argument('--validation', type=int, default=12)
+    parser.add_argument('--steps', type=int, default=2400000)
+    args = parser.parse_args()
+    if min(args.workers, args.steps, args.epochs, args.eval_every, args.validation) < 1:
+        parser.error('Training and validation counts must be positive')
+    if args.seed < 0 or not 0 < args.lr < 1 or args.episodes < 2 or not 1 <= args.horizon <= Plant.episode_steps:
+        parser.error('Check seed, learning rate, batch size and episode horizon')
+    if digest(args.fit) != FIT_SHA256:
+        parser.error('Incompatible dynamics')
+    torch.set_num_threads(1)
+    cfg = dict(vars(args), algorithm='PPO', initialization='PPO' if args.refine_ppo else 'random',
+               parent_sha256=digest(args.refine_ppo) if args.refine_ppo else None, gamma=GAMMA, gae_lambda=LAMBDA,
+               profile=PROFILE, fit_sha256=FIT_SHA256, gripper_sha256=digest(args.gripper),
+               units=UNITS, exploration=NOISE, mujoco=mujoco.__version__, torch=str(torch.__version__),
+               control_hz=50, lift_m=.2, hold_s=1., target_s=2., code=digest(Path(__file__)),
+               library_sha256=digest(args.library) if args.library else None)
+    cfg = {k: str(v) if isinstance(v, Path) else v for k, v in cfg.items()}
+    args.output.mkdir(parents=True, exist_ok=True)
+    with record_run(args.output, cfg, args.refine_ppo):
+        write_json(args.output/'config.json', cfg)
+        with ProcessPoolExecutor(args.workers, initializer=initialize, mp_context=mp.get_context('fork'),
+                                 initargs=(args.gripper, json.loads(args.fit.read_text())['parameters'], args.library)) as pool:
+            train(pool, cfg, args.output)
+
+
+if __name__ == '__main__':
+    main()

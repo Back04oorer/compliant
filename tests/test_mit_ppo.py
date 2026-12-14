@@ -1,0 +1,102 @@
+"""Contracts for PPO trained from scratch, independent of saved students and hardware."""
+import os
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+
+@pytest.fixture
+def ppo():
+    for name in ('torch', 'mujoco', 'gymnasium', 'scipy'):
+        pytest.importorskip(name)
+    from sim.piper_fast_grasp import mit_ppo
+    return mit_ppo
+
+
+def test_gae_stops_at_every_terminal(ppo):
+    r = np.array([0., 2., -2., 100.])
+    v = np.array([.3, .7, .2, 13.])
+    ends = np.array([False, True, True, True])
+    adv = ppo.advantages(r, v, ends)
+    np.testing.assert_allclose(adv, [ppo.GAMMA*(.7+ppo.LAMBDA*1.3)-.3, 1.3, -2.2, 87.])
+
+
+def test_reward_times_success_and_rejects_failure(ppo):
+    assert ppo.reward(0, 1, 2., True, False) > ppo.reward(0, 1, 2.001, True, False)
+    assert ppo.reward(0, 1, 1., True, True) < ppo.reward(0, 1, 1., False, False)
+    assert ppo.reward(0, 1, 1., False, False) > ppo.reward(0, 0, 1., False, False)
+
+
+def test_path_cost_penalizes_a_low_offset_segment_without_changing_it(ppo):
+    pose = np.array([0., 0., .02])
+    tips = np.array([[.06, 0., .12], [.04, 0., .025]])
+    original = tips.copy()
+    assert ppo.path_cost(tips, pose) > .9
+    np.testing.assert_array_equal(tips, original)
+    tips[:, 0] = 0.
+    assert ppo.path_cost(tips, pose) < .01
+
+
+def test_ppo_export_matches_sampler_and_mit_runtime(ppo, tmp_path):
+    import torch
+    from sim.piper_fast_grasp.mit_student import load
+    actor = ppo.network()
+    path = tmp_path/'student.pt'
+    ppo.save(path, ppo.export(actor, 17))
+    policy = load(path)
+    inputs = torch.randn(10, ppo.FEATURES)
+    sampler = ppo.Gaussian([p.detach().numpy() for p in actor.parameters()],
+                           np.zeros((10, 5), dtype=np.float32))
+    torch.testing.assert_close(policy(inputs), torch.stack([sampler(x) for x in inputs]))
+    torch.testing.assert_close(policy(inputs), actor(inputs)*torch.tensor(ppo.UNITS))
+    torch.testing.assert_close(ppo.ppo_actor(path)(inputs), actor(inputs))
+    legacy = ppo.export(actor, 17)
+    legacy.pop('algorithm')
+    ppo.save(path, legacy)
+    with pytest.raises(ValueError, match='PPO checkpoint'):
+        ppo.ppo_actor(path)
+
+
+def test_ppo_uses_only_own_exploration(ppo, tmp_path, monkeypatch):
+    from sim.piper_fast_grasp import train_mit_student as old
+    import torch
+    gripper = tmp_path/'gripper.json'
+    gripper.write_text('{"simulated_amplitude": 10}')
+    monkeypatch.setattr(old, 'teacher', lambda *a: pytest.fail('no demonstration labels'))
+    monkeypatch.setattr(torch, 'load', lambda *a, **kw: pytest.fail('no warm start'))
+    monkeypatch.setattr(ppo.Plant, 'gripper_config', gripper)
+    ppo.initialize(gripper, dict(kp=[150]*7, kv=[16]*7, armature=[.15]*7,
+                                 frictionloss=[.1]*7, delay_ms=0.))
+    actor = ppo.network()
+    critic = torch.nn.Linear(ppo.FEATURES, 1)
+    torch.nn.init.zeros_(actor[-1].weight)
+    torch.nn.init.zeros_(actor[-1].bias)
+    std = np.array(ppo.NOISE, dtype=np.float32)
+    weights = [p.detach().numpy() for p in actor.parameters()]
+    batch = [ppo.episode((k, weights, std, 12, 1., 1., False)) for k in (1, 2)]
+    assert np.abs(batch[0][1]-batch[0][2]).max() > 0.
+    steps, kl, _ = ppo.update(batch, actor, critic, std, torch.optim.Adam(actor.parameters()),
+                              torch.optim.Adam(critic.parameters()), 2)
+    assert steps == 24 and 0 < kl < 1
+    assert actor[-1].weight.abs().max() > 0
+
+
+@pytest.mark.skipif('MIT_PPO_STEP' not in os.environ, reason='optional native sampling library')
+def test_native_physics_matches_plant(ppo, tmp_path, monkeypatch):
+    gripper = tmp_path/'gripper.json'
+    gripper.write_text('{"simulated_amplitude": 10}')
+    monkeypatch.setattr(ppo.Plant, 'gripper_config', gripper)
+    python, native = ppo.Plant(), ppo.Sampler(Path(os.environ['MIT_PPO_STEP']))
+    for e in (python, native):
+        e.reset(seed=271)
+    rng = np.random.default_rng(33)
+    for _ in range(24):
+        target = python.target + rng.uniform(-.003, .003, 8)
+        for e in (python, native):
+            e.target = target
+            e.step(np.zeros(5))
+        np.testing.assert_array_equal(python.data.qpos, native.data.qpos)
+        np.testing.assert_array_equal(python.data.qvel, native.data.qvel)
+        assert python.top_touch == native.top_touch and python.table_touch == native.table_touch
+        assert python.finish_s == native.finish_s
