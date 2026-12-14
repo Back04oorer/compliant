@@ -21,8 +21,6 @@ STATUS = {
     b"WAIT": "A 原版 · 等待连续 MIT 数据和主从臂反馈",
     b"A": "A 原版 · 主从臂保持静止后可切换",
     b"READY": "A 原版 · 就绪，B 50% / L 低档",
-    b"OUT": "A 原版 · 主臂或从臂超出关节限位，B 禁用",
-    b"LIMIT": "A 原版 · 超出关节限位，B 禁用，可按 L 低档",
     b"AB": "A → B NEXT 50% 切入中",
     b"AL": "A → L NEXT 低档切入中",
     b"B": "B NEXT 50% · 按 A 返回原版",
@@ -42,17 +40,28 @@ def load_feedback_model(binding):
     return Monitor(RUN, profile("mit", binding))
 
 
+def angle_note(masks):
+    parts = []
+    for arm, mask in zip(("主臂", "从臂"), masks):
+        joints = "/".join(f"J{i+1}" for i in range(7) if mask & (1 << i))
+        if joints:
+            parts.append(f"{arm} {joints}")
+    return " · " + "、".join(parts) + " 超出 SDK 角度范围" if parts else ""
+
+
 def panel(peer, fd, rows, monitor):
     print("A 原版  |  B NEXT 50%  |  L NEXT 低档  |  Q 退回原版并退出对比")
     print("B 力反馈更强。空载、无接触并扶稳主臂，等就绪再按键。换档先按 A，断流后需重新选择。")
     status = b"WAIT"
+    masks = b""
     last_reply = time.monotonic()
     last_display = 0.
     last_select = -1.
     for row in rows:
         now = time.monotonic()
         while select.select([peer], [], [], 0)[0]:
-            status = peer.recv(16)
+            reply = peer.recv(16)
+            status, masks = reply[:-2], reply[-2:]
             if status not in STATUS:
                 raise RuntimeError("主臂已断开或状态异常")
             last_reply = now
@@ -66,8 +75,7 @@ def panel(peer, fd, rows, monitor):
             if b"a" in pressed:
                 key = b"a"
             elif pressed in (b"b", b"l"):
-                ready = status == b"READY" or (status == b"LIMIT" and pressed == b"l")
-                if ready and now-last_select > .8:
+                if status == b"READY" and now-last_select > .8:
                     key = pressed
                 last_select = now
         residual = monitor.update(*row) if row is not None else None
@@ -84,7 +92,7 @@ def panel(peer, fd, rows, monitor):
                 detail = f" · 预热 {len(monitor.buffer.rows)}/{HISTORY}"
             else:
                 detail = f" · 样本延迟 {(time.time_ns()-stamp)/1e6:.1f} ms"
-            print("\r\033[K" + STATUS[status] + detail, end="", flush=True)
+            print("\r\033[K" + STATUS[status] + angle_note(masks) + detail, end="", flush=True)
 
 
 def main():
@@ -97,7 +105,7 @@ def main():
         try:
             peer.connect(address(interface))
         except ConnectionRefusedError as exc:
-            raise RuntimeError("未检测到支持 50% 档的右主臂。请确认旧主臂进程已停止，再用 tui → 2 → 2 启动新版。") from exc
+            raise RuntimeError("未检测到新版右主臂。请确认旧主臂进程已停止，再用 tui → 2 → 2 启动新版。") from exc
         if not same_user(peer) or peer.recv(16) != b"OK":
             raise RuntimeError("主臂拒绝连接，请检查是否已打开对比终端")
         print(f"右主臂 · 从臂 {interface} · 加载 MIT 模型 {RUN.name}")

@@ -1,4 +1,5 @@
 """No CAN, ROS graph, SDK construction or production socket in these tests."""
+import math
 import os
 import socket
 import threading
@@ -16,6 +17,10 @@ TAU = [.25] * 7
 GAINS = [1., .12, .2, .1, .2, .2, .2]
 
 
+BOUNDS = [(-3., 3.), (-1.745330, 1.745330), (-3., 3.), (-1.012291, 2.146755)] + [(-3., 3.)]*3
+J4_POSE = [0., 0., 0., math.radians(125.648), 0., 0., 0.]
+
+
 class FeedbackTest(unittest.TestCase):
     def setUp(self):
         self.ns = 1_000_000_000
@@ -24,10 +29,10 @@ class FeedbackTest(unittest.TestCase):
         fake.start()
         self.addCleanup(fake.stop)
         self.name = "offline_" + uuid.uuid4().hex
-        self.bridge = nf.FeedbackBridge(self.name, GAINS)
+        self.bridge = nf.FeedbackBridge(self.name, GAINS, BOUNDS)
         self.addCleanup(self.bridge.close)
         self.peer = self.connect()
-        self.bridge.poll(Q, Q, True, True)
+        self.bridge.poll(Q, Q, True)
         self.assertEqual(self.peer.recv(16), b"OK")
 
     def connect(self):
@@ -37,11 +42,12 @@ class FeedbackTest(unittest.TestCase):
         peer.connect(nf.address(self.name))
         return peer
 
-    def tick(self, key=b"-", *, leader=Q, follower=Q, q=Q, tau=TAU, age=0, valid=True, in_limits=True):
+    def tick(self, key=b"-", *, leader=Q, follower=Q, q=Q, tau=TAU, age=0, valid=True):
         self.ns += nf.PERIOD_NS
         self.peer.sendall(nf.SAMPLE.pack(key, self.ns-age, *q, *tau))
-        result = self.bridge.poll(leader, follower, valid, in_limits)
-        self.status = self.peer.recv(16)
+        result = self.bridge.poll(leader, follower, valid)
+        reply = self.peer.recv(16)
+        self.status, self.masks = reply[:-2], reply[-2:]
         return result
 
     def arm(self):
@@ -82,27 +88,40 @@ class FeedbackTest(unittest.TestCase):
             self.tick(tau=Q)
         self.assertEqual(self.status, b"B")
 
-    def test_limits_prevent_b_but_keep_previous_low_profile(self):
+    def test_j4_at_observed_angle_warns_and_allows_b(self):
+        follower = [0., 0., 0., math.radians(122.741), 0., 0., 0.]
+        pose = dict(leader=J4_POSE, follower=follower, q=follower)
+        self.assertIsNone(self.tick(b"b", **pose))
         for _ in range(35):
-            self.tick(in_limits=False)
-        self.assertEqual(self.status, b"LIMIT")
-        self.assertIsNone(self.tick(b"b", in_limits=False))
-        self.tick(b"l", in_limits=False)
+            self.tick(**pose)
+        self.assertEqual((self.status, self.masks), (b"READY", bytes((8, 0))))
+        self.tick(b"b", **pose)
+        for _ in range(55):
+            result = self.tick(**pose)
+        self.assertEqual(self.status, b"B")
+        self.assertEqual(result, (1., (.125,)*7))
+        self.assertIsNone(self.tick(valid=False, **pose))
+        self.assertFalse(self.bridge.active)
+
+    def test_warning_keeps_previous_low_profile(self):
+        for _ in range(35):
+            self.tick(leader=J4_POSE)
+        self.tick(b"l", leader=J4_POSE)
         for _ in range(57):
-            result = self.tick(in_limits=False, tau=[2.]*7)
+            result = self.tick(leader=J4_POSE, tau=[2.]*7)
         self.assertEqual(self.status, b"L")
         for actual, gain in zip(result[1], GAINS):
             self.assertAlmostEqual(actual, min(.35, gain*2.), places=6)
 
-    def test_crossing_limit_disarms_b_and_requires_new_key(self):
+    def test_crossing_sdk_range_changes_only_warning(self):
         self.arm()
-        self.tick(in_limits=False)
-        self.assertEqual(self.status, b"BA")
-        self.assertFalse(self.bridge.active)
-        for _ in range(45):
-            result = self.tick()
-        self.assertIsNone(result)
-        self.assertEqual(self.status, b"READY")
+        follower = [0., -1.76, 0., 2.18, 0., 0., 0.]
+        before = self.tick()
+        result = self.tick(leader=J4_POSE, follower=follower, q=follower)
+        self.assertEqual((self.status, self.masks), (b"B", bytes((8, 10))))
+        self.assertEqual(result, before)
+        self.assertEqual(self.tick(), before)
+        self.assertEqual((self.status, self.masks), (b"B", bytes(2)))
 
     def test_explicit_switch_ramps_original_and_disconnect(self):
         self.assertIsNone(self.tick(b"b"))
@@ -116,14 +135,14 @@ class FeedbackTest(unittest.TestCase):
         self.peer.close()
         for _ in range(16):
             self.ns += nf.PERIOD_NS
-            self.bridge.poll(Q, Q, True, True)
+            self.bridge.poll(Q, Q, True)
         self.assertEqual(self.bridge.weight, 0.)
         self.assertFalse(self.bridge.active)
 
     def test_new_press_required_after_silence(self):
         self.arm()
         self.ns += nf.TIMEOUT_NS+1
-        self.bridge.poll(Q, Q, True, True)
+        self.bridge.poll(Q, Q, True)
         self.assertFalse(self.bridge.active)
         for _ in range(50):
             result = self.tick()
@@ -160,10 +179,10 @@ class FeedbackTest(unittest.TestCase):
         self.assertEqual(other.recv(16), b"")
         self.assertEqual(self.status, b"B")
         self.peer.sendall(b"A")
-        self.bridge.poll(Q, Q, True, True)
-        self.assertEqual(self.peer.recv(16), b"BA")
+        self.bridge.poll(Q, Q, True)
+        self.assertEqual(self.peer.recv(16), b"BA" + bytes(2))
         self.peer.sendall(b"bad")
-        self.bridge.poll(Q, Q, True, True)
+        self.bridge.poll(Q, Q, True)
         self.assertIsNone(self.bridge.peer)
         self.assertFalse(self.bridge.active)
 
@@ -213,8 +232,8 @@ class LeaderTest(unittest.TestCase):
         node = self.leader
         calls = []
         valid_inputs = []
-        def poll(leader, follower, valid, in_limits):
-            valid_inputs.append((valid, in_limits))
+        def poll(leader, follower, valid):
+            valid_inputs.append(valid)
             return (1., Q) if valid else None
         node._next_feedback = SimpleNamespace(poll=poll)
         node.agx_arm = SimpleNamespace(move_mit=lambda **kwargs: calls.append(kwargs))
@@ -238,11 +257,23 @@ class LeaderTest(unittest.TestCase):
         self.ctrl._leader_control_step(node)
         node._local_sample_received_at -= 1.
         self.ctrl._leader_control_step(node)
-        self.assertEqual(valid_inputs, [(True, True), (False, True)])
+        self.assertEqual(valid_inputs, [True, False])
         self.assertEqual([c["t_ff"] for c in calls[:7]], [2.]*7)
         self.assertEqual([c["t_ff"] for c in calls[7:]], [2.-g for g in node.mit_torque_scale])
         self.assertEqual([c["kp"] for c in calls], [4.]*14)
         node._local_sample_received_at = time.monotonic()
         node._follower_positions = [0., -1.01, 0., 1.01, 0., 0., 0.]
         self.ctrl._leader_control_step(node)
-        self.assertEqual(valid_inputs[-1], (True, False))
+        self.assertTrue(valid_inputs[-1])
+        self.assertEqual([c["t_ff"] for c in calls[14:]], [2.]*7)
+
+    def test_native_mit_target_and_impedance_still_obey_limits(self):
+        node = self.leader
+        node.mit_enable_pos = True
+        node.mit_kp, node.mit_kd = [4.]*7, [.2]*7
+        node.get_logger = lambda: SimpleNamespace(warn=lambda *args, **kw: None)
+        node.arm_joint_lower_limits, node.arm_joint_upper_limits = zip(*BOUNDS)
+        target, kp, kd = self.ctrl._compute_leader_joint_command(node, J4_POSE)
+        self.assertAlmostEqual(target[3], 2.146755)
+        self.assertEqual(kp, [4., 4., 4., 0., 4., 4., 4.])
+        self.assertEqual(kd, node.mit_kd)

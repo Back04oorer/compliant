@@ -19,8 +19,8 @@ SETTLE_NS = 300_000_000
 
 
 def address(interface):
-    # An old panel must never arm the higher gain with its old B command.
-    return f"\0nero.next.v2.{os.getuid()}.{interface}"
+    # v3 replies include two joint warning masks. Don't mix panel versions.
+    return f"\0nero.next.v3.{os.getuid()}.{interface}"
 
 
 def same_user(peer):
@@ -45,8 +45,9 @@ def half_feedback(residual, previous, dt):
 class FeedbackBridge:
     """The leader owns the selection. Never re-arm after a gap or reconnect."""
 
-    def __init__(self, interface, low_gains):
+    def __init__(self, interface, low_gains, joint_limits):
         self.low_gains = tuple(low_gains)
+        self.joint_limits = tuple(joint_limits)
         self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         try:
             self.listener.bind(address(interface))
@@ -61,7 +62,6 @@ class FeedbackBridge:
         self.residual = (0.,) * 7
         self.output = (0.,) * 7
         self.half = False
-        self.in_limits = False
         self._disarm()
 
     def _disarm(self):
@@ -120,8 +120,7 @@ class FeedbackBridge:
         self.ready = now-self.since >= SETTLE_NS
         if key == b"a":
             self.active = False
-        elif (self.ready and self.weight == 0.
-              and (key == b"l" or (key == b"b" and self.in_limits))):
+        elif self.ready and self.weight == 0. and key in (b"l", b"b"):
             self.half = key == b"b"
             self.active = True
         # Freeze the outgoing estimate during fade-out. No old sample on re-arm.
@@ -144,20 +143,17 @@ class FeedbackBridge:
             return b"BA"
         if not self.stamp:
             return b"WAIT"
-        if not self.in_limits:
-            return b"LIMIT" if self.ready else b"OUT"
         return b"READY" if self.ready else b"A"
 
-    def poll(self, leader, follower, valid, in_limits):
+    def _angle_mask(self, positions):
+        # Telemetry only. Target clamping and MIT impedance stay in NeroCtrlNode.
+        return sum(1 << i for i, (q, (lo, hi)) in enumerate(zip(positions, self.joint_limits))
+                   if q < lo or q > hi)
+
+    def poll(self, leader, follower, valid):
         now = time.monotonic_ns()
         dt = min(.01, (now-self.last_poll)*1e-9)
         self.last_poll = now
-        if self.in_limits != in_limits:
-            self.anchor = None
-            self.ready = False
-            self.in_limits = in_limits
-        if self.active and self.half and not in_limits:
-            self._disarm()
         if not valid:
             self._disarm()
             self.weight = 0.  # never bypass the original feedback and gravity gates
@@ -178,7 +174,8 @@ class FeedbackBridge:
                         self._disconnect()
                         break
                     self._sample(packet, now, wall, leader, follower, valid)
-                    self.peer.send(self._status())
+                    warnings = bytes((self._angle_mask(leader), self._angle_mask(follower)))
+                    self.peer.send(self._status() + warnings)
         except (OSError, struct.error):
             self._disconnect()
         if self.active:

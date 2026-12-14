@@ -232,7 +232,8 @@ class NeroCtrlNode(Node):
                 or self.gravity_mix_mode != "additive"):
             return None
         try:
-            return FeedbackBridge(interface, self.mit_torque_scale)
+            return FeedbackBridge(interface, self.mit_torque_scale,
+                                  zip(self.arm_joint_lower_limits, self.arm_joint_upper_limits))
         except OSError as exc:
             self.get_logger().warn(f"NEXT panel unavailable, keeping original feedback: {exc}")
             return None
@@ -3425,10 +3426,7 @@ class NeroCtrlNode(Node):
             latest = min(follower_received_at, gravity_received_at, self._local_sample_received_at)
             valid = (feedback_scale == 1. and follower_fresh and gravity_fresh
                      and time.monotonic() - latest < .05)
-            in_limits = all(lo <= q <= hi for arm in (leader_positions, follower_positions)
-                            for q, lo, hi in zip(arm, self.arm_joint_lower_limits,
-                                                self.arm_joint_upper_limits))
-            next_blend = self._next_feedback.poll(leader_positions, follower_positions, valid, in_limits)
+            next_blend = self._next_feedback.poll(leader_positions, follower_positions, valid)
         if not gravity_fresh:
             gravity_efforts = [0.0] * self.arm_joint_count
         if not follower_fresh:
