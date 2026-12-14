@@ -122,10 +122,15 @@ def command_pipe():
     try:
         if reply(8) != "READY":
             raise RuntimeError("策略指令桥未就绪")
-        def request(op, **fields):
+        def request(op, *, stopped=None, **fields):
             p.stdin.write(json.dumps(dict(op=op, **fields), allow_nan=False)+"\n")
             p.stdin.flush()
-            response = json.loads(reply(.8))
+            response = json.loads(reply(5. if stopped else .8))
+            while response.get("homing"):
+                decision = "stop" if stopped is None or stopped() else "continue"
+                p.stdin.write(json.dumps(dict(op=decision))+"\n")
+                p.stdin.flush()
+                response = json.loads(reply(5.))
             if not response["ok"]:
                 raise RuntimeError(response.get("reason", "策略请求未确认"))
             return response["result"]
@@ -182,6 +187,7 @@ class Vision:
         self.rectify = rectify
         self.camera_feedback = camera_feedback
         self.closed = threading.Event()
+        self.reacquire = threading.Event()
 
     def __enter__(self):
         self.thread = threading.Thread(target=self.listen, name="student-vision", daemon=True)
@@ -211,6 +217,13 @@ class Vision:
                     timestamp = color.get_frame_metadata(rs.frame_metadata_value.time_of_arrival)
                     source = "time_of_arrival"
                 stamp = time.monotonic()-(time.time()-timestamp/1000)
+                if self.reacquire.is_set():
+                    # The worker owns all tracking state. Discard even a valid
+                    # pose from the previous lift, keeping the GPU model warm.
+                    previous = validated_seed = last_tip = self.frame = None
+                    search = BlackCubeSearch(self.area, self.K)
+                    self.reacquire.clear()
+                    continue
                 if self.camera_feedback is not None and source != clock_source:
                     print(f"TopCam 时间源 {source}，逐路插值 CAN 反馈", flush=True)
                     clock_source = source
@@ -261,6 +274,33 @@ class Vision:
             self.error = exc
 
 
+def return_to_start(trial, window, vision):
+    window.can_return = False
+    trial.mode = "done"
+    shown = None
+
+    def stopped():
+        nonlocal shown
+        if window.key() in (ord("s"), ord("S"), ord("q"), ord("Q")) or vision.error:
+            return True
+        frame = vision.frame
+        if frame is not None and frame is not shown:
+            shown = frame
+            image = frame.image.copy()
+            cv2.putText(image, "Opening / returning home | S: stop", (10, 22),
+                        cv2.FONT_HERSHEY_SIMPLEX, .56, (0, 255, 255), 2)
+            window.image = image
+        return False
+
+    if not trial.rpc("return_home", stopped=stopped):
+        trial.status = "Return stopped | see terminal"
+        return trial
+    trial.ctrl.progress = None
+    vision.reacquire.set()
+    print("回位完成，重新定位黑块。等待 READY 后按 G 或 N 开始下一轮。", flush=True)
+    return StudentTrial(trial.ctrl, trial.area, trial.rpc)
+
+
 def run(check_mask=None, *, after_homing=False, mit=False, topcam=None, window=None):
     binding = os.environ["NERO_RIGHT_FOLLOWER_CAN"]
     if not binding.startswith("serial:"):
@@ -289,6 +329,8 @@ def run(check_mask=None, *, after_homing=False, mit=False, topcam=None, window=N
     hz = ctrl.control_hz if mit else round(1/PERIOD)
     controls = (f"READY 后 N 走 {BATCH_SIZE} 步，G 连续，S 用 MIT 保持末条七轴和开度目标，Q 退出。"
                 if after_homing else "只读预览，Q 退出。")
+    if topcam and after_homing:
+        controls += "结束或暂停后 R 原地释放方块、张至 100 mm 再回起姿，回位中按 S 停止。"
     print(f"自动跟踪黄框内的黑块，{label} Student 按 {hz} Hz 从实测关节做 IK。{controls}", flush=True)
     pipeline, config = rs.pipeline(), rs.config()
     config.enable_device(serial)
@@ -348,6 +390,11 @@ def run(check_mask=None, *, after_homing=False, mit=False, topcam=None, window=N
                 continue
             if vision.error:
                 raise RuntimeError(f"RGB-D 采集或跟踪中断：{vision.error}")
+            if key == ord("r") and topcam and after_homing and window.can_return:
+                trial = return_to_start(trial, window, vision)
+                continue
+            if vision.reacquire.is_set():
+                continue
             frame = vision.frame
             if frame is None:
                 continue
@@ -445,6 +492,11 @@ def run(check_mask=None, *, after_homing=False, mit=False, topcam=None, window=N
                 last_msg = ""
             if not check_mask:
                 cv2.putText(vis, label, (10,22), cv2.FONT_HERSHEY_SIMPLEX, .56, (0,255,255), 2)
+                if topcam and after_homing:
+                    window.can_return = bool(trial and trial.anchor is not None and trial.mode in ("idle", "done"))
+                    if window.can_return:
+                        cv2.putText(vis, "R: release here + return home", (10, 465),
+                                    cv2.FONT_HERSHEY_SIMPLEX, .56, (0, 255, 255), 2)
                 if window is None:
                     cv2.imshow(WINDOW, vis)
                 else:

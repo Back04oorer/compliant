@@ -5,6 +5,7 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
+import select
 import sys
 import time
 from uuid import uuid4
@@ -165,7 +166,15 @@ class PolicyJS:
         self.record("target_accepted", feedback=asdict(state), **request)
 
 
-def policy_pipe(read, publish, source, output):
+def return_stopped(source, output):
+    """A live preview must explicitly continue each phase of the JS return."""
+    print('{"homing":true}', file=output, flush=True)
+    if not select.select([source], [], [], .25)[0]:
+        raise TimeoutError("回位窗口未应答")
+    return json.loads(next(source)) != {"op": "continue"}
+
+
+def policy_pipe(read, publish, source, output, *, return_home=None):
     topcam = os.environ.get("BRIAN_STUDENT_TOPCAM")
     root = Path(__file__).resolve().parents[1]/"runs"/("student_topcam" if topcam else "student_js")
     with trial_log(root) as record:
@@ -173,6 +182,7 @@ def policy_pipe(read, publish, source, output):
             record("topcam", policy=topcam, scene="d435-right-20261214", control_hz=100)
         receipts = []
         policy = PolicyJS(read, publish, None, record)
+        returning = False
         print("READY", file=output, flush=True)
         try:
             for line in source:
@@ -180,6 +190,8 @@ def policy_pipe(read, publish, source, output):
                 op = req["op"]
                 result = None
                 if op == "start":
+                    if returning:
+                        raise ValueError("回位尚未完成")
                     if topcam and (req.get("profile"), req.get("control_hz")) != ("mit_sysid_121443_v5", 100):
                         raise ValueError("TopCam 只接受 100 Hz MIT 直发")
                     receipts.clear()
@@ -197,6 +209,24 @@ def policy_pipe(read, publish, source, output):
                         record("target_timing", samples=len(receipts), hz=rate, p95_ms=p95)
                         print(f"TopCam 已回执 {len(receipts)} 步，平均 {rate:.1f} Hz，间隔 P95 {p95:.1f} ms",
                               file=sys.stderr, flush=True)
+                elif op == "return_home":
+                    if not topcam or not return_home or not policy.mit or policy.active:
+                        raise ValueError("仅允许在 TopCam 本轮停止后回位")
+                    returning = True
+                    policy.paused_target = None
+                    record("return_requested")
+                    try:
+                        result = return_home(lambda: return_stopped(source, output))
+                    except ValueError as exc:
+                        if not read().ready:
+                            raise
+                        print(f"回位中断：{exc}", file=sys.stderr, flush=True)
+                        record("return_blocked", reason=str(exc))
+                        result = False
+                    record("return_finished", arrived=result)
+                    if result:
+                        returning = False
+                        policy = PolicyJS(read, publish, None, record)
                 elif op == "observe":
                     record("observation", feedback=asdict(read()), **req)
                 else:

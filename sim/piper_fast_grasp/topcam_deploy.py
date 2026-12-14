@@ -91,6 +91,7 @@ class Window:
         self.image = None
         self.keys = deque(maxlen=1)
         self.closed = threading.Event()
+        self.can_return = False
 
     def key(self):
         if self.closed.is_set():
@@ -112,7 +113,8 @@ class Window:
                         key = cv2.waitKey(5) & 255
                         if key in (27, ord("q"), ord("Q")) or cv2.getWindowProperty(title, cv2.WND_PROP_VISIBLE) < 1:
                             break
-                        if key in b"sS" or (key in b"nNgG" and not self.keys):
+                        keys = b"nNgGrR" if self.can_return else b"nNgG"
+                        if key in b"sS" or (key in keys and not self.keys):
                             self.keys.append(key)
                 finally:
                     self.closed.set()

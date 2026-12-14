@@ -1,4 +1,5 @@
 """Seven-axis JS approach on the existing follower, followed by a measured MIT hold."""
+from contextlib import nullcontext
 import sys
 import time
 
@@ -9,6 +10,7 @@ from student_start_pose import CubeZoneClearanceError, SPEED, StartPath, station
 
 ARRIVAL = .02  # same encoder tolerance as dual_arm_lab's JS settle check, radians
 TRAINING_WIDTH = .076
+MAX_WIDTH = .100
 WIDTH_SPEED = .020  # total opening, m/s
 
 
@@ -129,9 +131,9 @@ def stream_js(path, seed, width, read, send, stopped, report):
     return None
 
 
-def restore_width(path, seed, width, read, send, stopped):
+def restore_width(path, seed, width, read, send, stopped, goal=TRAINING_WIDTH):
     then = last_motion = time.monotonic()
-    best_error = abs(TRAINING_WIDTH-width)
+    best_error = abs(goal-width)
     ref = width
     while not stopped():
         state = read()
@@ -143,33 +145,40 @@ def restore_width(path, seed, width, read, send, stopped):
         check_limits(q, j2_entry=True)
         if max(abs(q-seed)) > .024 or max(map(abs, state.qd)) > .55:
             raise ValueError("夹爪回位时七轴保持异常")
-        error = abs(TRAINING_WIDTH-state.width)
+        error = abs(goal-state.width)
         if best_error-error >= .0005:
             best_error, last_motion = error, now
         if now-last_motion > 3.:
-            raise ValueError(f"夹爪回位停滞，目标 76 mm，实测 {state.width*1000:.1f} mm")
+            raise ValueError(f"夹爪回位停滞，目标 {goal*1000:.0f} mm，实测 {state.width*1000:.1f} mm")
         if abs(state.width-ref) > .004:
             raise ValueError("夹爪实测开度偏离回位路径")
         step = WIDTH_SPEED * (now-then)
         then = now
-        ref += np.clip(TRAINING_WIDTH-ref, -step, step)
+        ref += np.clip(goal-ref, -step, step)
         ref = float(np.clip(ref, state.width-.003, state.width+.003))
         path.sweep(q, seed, state.width, ref, releasing_fingers=True)
         if stopped():
             return False
         send([*seed, ref], state.stamp, state, mode="js")
-        if abs(ref-TRAINING_WIDTH) < 1e-9 and error <= .002:
+        if abs(ref-goal) < 1e-9 and error <= .002 + 1e-12:
             return True
     return False
 
 
-def check_return_path(path, state, seed):
+def check_return_path(path, state, seed, travel_width=TRAINING_WIDTH):
     path.sweep(np.asarray(state.q), seed, state.width, releasing_fingers=True)
-    path.sweep(seed, seed, state.width, TRAINING_WIDTH, releasing_fingers=True)
-    return path.sweep(seed, path.goal, TRAINING_WIDTH)
+    path.sweep(seed, seed, state.width, travel_width, releasing_fingers=True)
+    n = path.sweep(seed, path.goal, travel_width)
+    if travel_width != TRAINING_WIDTH:
+        path.sweep(path.goal, path.goal, travel_width, TRAINING_WIDTH)
+    return n
 
 
-def prepare_start(read, connect, *, execute, confirmed=False, report=print, scene_path=None):
+def prepare_start(read, connect, *, execute, confirmed=False, report=print, scene_path=None,
+                  return_stop=None):
+    # Only the in-window R command releases a possible load before moving.
+    returning = return_stop is not None
+    travel_width = MAX_WIDTH if returning else TRAINING_WIDTH
     scene = {} if scene_path is None else dict(scene_path=scene_path)
     path = StartPath(**scene)
     check_limits(path.goal, "训练起始目标")
@@ -178,9 +187,9 @@ def prepare_start(read, connect, *, execute, confirmed=False, report=print, scen
     seed = legal_seed(initial.q)
     cleared_cube = False
     try:
-        n = check_return_path(path, initial, seed)
+        n = check_return_path(path, initial, seed, travel_width)
     except CubeZoneClearanceError as exc:
-        if not execute or not sys.stdin.isatty():
+        if returning or not execute or not sys.stdin.isatty():
             raise
         # First establish whether an empty table actually resolves the block.
         # Keep this model local to the present operator-confirmed homing run.
@@ -196,12 +205,15 @@ def prepare_start(read, connect, *, execute, confirmed=False, report=print, scen
     if not execute:
         print(f"只读回位检查通过，共 {n} 个姿态，当前开度 {initial.width*1000:.1f} mm。", flush=True)
         return
-    print(f"M 将空夹爪从 {initial.width*1000:.1f} mm 调到 76 mm，再七轴同步回位。"
-          f"路径检查 {n} 个姿态，速度设置 3%，到位切回 MIT。", flush=True)
-    if not sys.stdin.isatty():
-        raise ValueError("请在交互终端运行")
-    if (cleared_cube or not confirmed) and input("确认空夹、路径清空。输入 M 开始，运动中按 S 停止 > ").strip().upper() != "M":
-        return False
+    if returning:
+        report("R 原地张至 100 mm，七轴同步回位后恢复 76 mm，窗口按 S 停止。")
+    else:
+        print(f"M 将空夹爪从 {initial.width*1000:.1f} mm 调到 76 mm，再七轴同步回位。"
+              f"路径检查 {n} 个姿态，速度设置 3%，到位切回 MIT。", flush=True)
+        if not sys.stdin.isatty():
+            raise ValueError("请在交互终端运行")
+        if (cleared_cube or not confirmed) and input("确认空夹、路径清空。输入 M 开始，运动中按 S 停止 > ").strip().upper() != "M":
+            return False
     send = connect()
     state = read()
     stationary(state, j2_entry=True)
@@ -209,36 +221,38 @@ def prepare_start(read, connect, *, execute, confirmed=False, report=print, scen
         raise ValueError("确认后起点已变化，请重新规划")
     seed = legal_seed(state.q)
     width = state.width
-    path.sweep(seed, seed, width, TRAINING_WIDTH, releasing_fingers=True)
-    path.sweep(seed, path.goal, TRAINING_WIDTH)
+    check_return_path(path, state, seed, travel_width)
     state = read()
     stationary(state, j2_entry=True)
     if not state.ready or max(abs(np.asarray(state.q)-seed)) > HOME_MAX_LEAD or abs(state.width-width) > .002:
         raise ValueError("JS 切换前起点或模式已变化")
     path.sweep(np.asarray(state.q), seed, state.width, releasing_fingers=True)
     width = state.width
-    with stop_key() as stopped:
+    with nullcontext(return_stop) if returning else stop_key() as stopped:
         if stopped():
             return False
-        arrived = None
+        arrived = False
         try:
             send([*seed, width], state.stamp, state, mode="js")
             if not wait_for_js(read, stopped):
                 return False
-            if width == TRAINING_WIDTH or restore_width(path, seed, width, read, send, stopped):
-                arrived = stream_js(path, seed, TRAINING_WIDTH, read, send, stopped, report)
+            if (not returning and width == travel_width) or restore_width(
+                    path, seed, width, read, send, stopped, travel_width):
+                at_goal = stream_js(path, seed, travel_width, read, send, stopped, report)
+                if at_goal is not None:
+                    arrived = not returning or restore_width(path, path.goal, at_goal.width, read, send, stopped)
         finally:
             # On any exit cancel the interpolation. The driver also expires JS
             # independently if this process, its mux route or feedback is lost.
             state = read()
-            lost_arrival = arrived is not None and (
+            lost_arrival = arrived and (
                 not state.js_ready or max(abs(np.asarray(state.q)-path.goal)) > ARRIVAL
                 or max(map(abs, state.qd)) > .06 or abs(state.width-TRAINING_WIDTH) > .004)
             if lost_arrival:
-                arrived = None
-            target = legal_seed(state.q) if arrived is None else path.goal
-            width = state.width if arrived is None else TRAINING_WIDTH
-            path.sweep(np.asarray(state.q), target, state.width, width, releasing_fingers=arrived is None)
+                arrived = False
+            target = path.goal if arrived else legal_seed(state.q)
+            width = TRAINING_WIDTH if arrived else state.width
+            path.sweep(np.asarray(state.q), target, state.width, width, releasing_fingers=not arrived)
             send([*target, width], state.stamp, state, mode="mit")
             deadline = time.monotonic()+1.
             while True:
@@ -249,7 +263,7 @@ def prepare_start(read, connect, *, execute, confirmed=False, report=print, scen
                     raise ValueError("未确认 right follower 切回 MIT")
             if lost_arrival:
                 raise ValueError("切换前 JS 到位反馈已变化，已在当前位置切回 MIT")
-        if arrived is None:
+        if not arrived:
             report("JS 回位已暂停，已切回 MIT 保持。")
             return False
         since = time.monotonic()

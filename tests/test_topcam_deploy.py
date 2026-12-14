@@ -119,3 +119,51 @@ def test_follower_requires_direct_mit_and_identified_parameters(monkeypatch):
     values[6][0] = 231.3
     with pytest.raises(ValueError, match='follower_mit_kp'):
         verify(values)
+
+
+@pytest.mark.parametrize("scenario", ["premature", "running", "stopped", "repeat"])
+def test_topcam_return_protocol(monkeypatch, scenario):
+    pytest.importorskip("rclpy")
+    from contextlib import nullcontext
+    import io
+    import json
+    import time
+    monkeypatch.syspath_prepend(str(ROOT/"scripts"))
+    monkeypatch.syspath_prepend(str(ROOT/"dual_arm_teleop/scripts"))
+    import student_policy_bridge as bridge
+    from student_feedback import Feedback
+
+    monkeypatch.setenv("BRIAN_STUDENT_TOPCAM", "student")
+    monkeypatch.setattr(bridge, "trial_log", lambda root: nullcontext(Mock()))
+    monkeypatch.setattr(bridge.select, "select", lambda *args: ([True], [], []))
+    start = dict(op="start", profile="mit_sysid_121443_v5", control_hz=100)
+    commands = [] if scenario == "premature" else [start]
+    if scenario in ("stopped", "repeat"):
+        commands.append(dict(op="hold", reason="done", keep_target=True))
+    commands.append(dict(op="return_home"))
+    if scenario == "repeat":
+        commands.extend([dict(op="continue"), start])
+    if scenario == "stopped":
+        commands.extend([dict(op="stop"), start])
+    source = io.StringIO("".join(json.dumps(req)+"\n" for req in commands))
+    output = io.StringIO()
+    width = .040
+    def read():
+        return Feedback([0.]*7, [0.]*7, width, 0., True, time.monotonic())
+    def return_home(stopped):
+        nonlocal width
+        if stopped():
+            return False
+        width = .076
+        return True
+    home = Mock(side_effect=return_home)
+    args = (read, Mock(), source, output)
+    if scenario != "repeat":
+        with pytest.raises(ValueError, match="回位"):
+            bridge.policy_pipe(*args, return_home=home)
+        assert home.call_count == int(scenario == "stopped")
+    else:
+        bridge.policy_pipe(*args, return_home=home)
+        assert home.call_count == 1
+        # The next session seeds from the restored width, never the previous hold.
+        assert json.loads(output.getvalue().splitlines()[-1])["result"][7] == .076

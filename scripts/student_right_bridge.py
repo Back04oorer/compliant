@@ -327,8 +327,22 @@ def run(node, output):
         raise ValueError("请从 TUI 的 M 回位、RUN 确认流程接入 Student")
     from student_policy_bridge import policy_pipe
     publish = connect_sender(node, interface, policy=True, timed_policy=True)
+
+    def return_home(stopped):
+        from student_js_home import prepare_start
+        from student_start_pose import TOPCAM_SCENE
+
+        def send(*args, **kwargs):
+            if publish(*args, **kwargs) is False:
+                raise ValueError("回位指令观测已过期")
+
+        # Regular js/mit receipts on the same mux route. Use 3% JS feedback
+        # during homing, separately from the live 100% timed policy stream.
+        return prepare_start(lambda: snapshot(interface), lambda: send, execute=True,
+                             scene_path=TOPCAM_SCENE, return_stop=stopped)
+
     with LiveFeedback(interface, js_percent=100) as feedback:
-        policy_pipe(feedback.read, publish, sys.stdin, output)
+        policy_pipe(feedback.read, publish, sys.stdin, output, return_home=return_home)
 
 
 if __name__ == "__main__":
