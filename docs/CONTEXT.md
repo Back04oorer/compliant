@@ -1,6 +1,6 @@
 # Brian · NERO 研究交接
 
-更新于 2026-12-15，抓取实测记录截至 12 月 11 日。平台为 AgileX NERO 七轴机械臂、AGX 平行双指夹爪和 MuJoCo。以下路径相对于各机的 `/home/zeno/Brian/compliant/`。
+更新于 2026-12-15，抓取实测记录截至 12 月 14 日 21:45。平台为 AgileX NERO 七轴机械臂、AGX 平行双指夹爪和 MuJoCo。以下路径相对于各机的 `/home/zeno/Brian/compliant/`。
 
 ## TUI 菜单 · 2026-12-15
 
@@ -42,19 +42,27 @@ Legion 新开 `tui`，1 激活 CAN，2 启动新版右从臂并使能或查看�
 
 在 Legion 新开 `tui` 选 **7**，通过 `scripts/topcam_calibration` 启动仓库内的 [RealSense 标定工具](../camera_calibration/README.md)。本机网页点「打开相机」才取流，终端按 Ctrl+C 停服并返回菜单。首次试读的 `outputs/topcam-08a4af3f/` 独立服务已停止。使用 `realsense` 入口和 SDK 序列号 `947522072236`，原 `gui` 入口会把单帧切成左右两幅。结果另存于 `data/calibration/top_rgb/`。
 
-Legion 的 `rgb-20261214-161834-83e40224` 已完成 640 × 480、30 FPS 实板采集。14 张拟合，另 10 张验证，出厂与拟合的重投影 RMS 分别为 0.442 和 0.345 px。拟合矩阵和畸变系数应配套使用。
+**标定板与内参**　使用 [A4 ChArUco 标定板](assets/calibration/stereo-charuco-7x5-38-a4-v1_A4.pdf)，7 × 5 格，格长 38 mm，标记边长 30 mm。按 100% 实际大小打印，复核横、纵两条 100 mm 标尺。Legion 的 `rgb-20261214-161834-83e40224` 使用 640 × 480、30 FPS 彩色流和针孔模型。14 张拟合，另 10 张验证，出厂与拟合的重投影 RMS 分别为 0.442 和 0.345 px。
 
 选 7 后在网页右上进入「笔尖手眼标定」或访问 `/pen`。只读订阅已有右从臂 `/slave_right/joint_states_single`，按同一固定点的不同姿态求笔尖偏移，再按 A4 板定格图分组触点。完整板为 12 点拟合和 12 点验证。结果另存到 `data/calibration/top_pen/pen-*/result.json`。
 
-**12 月 14 日实测**　`pen-20261214-173457-19adc015` 使用上述 RGB 内参。9 个笔尖姿态的 RMS 为 2.75 mm，最大偏差 4.27 mm，本轮已接受超标警告。10 点拟合，12 点独立验证，三维 RMS 2.49 mm，XY RMS 1.83 mm，最大三维误差 3.92 mm。相机预测的 Z 均低于笔尖实测值，平均偏差 −1.38 mm，未补偿。仅验证了板面区域，裸桌高度和深度精度待测。
+**12 月 14 日实测**　`pen-20261214-173457-19adc015` 使用上述 RGB 内参。9 个笔尖姿态的 RMS 为 2.75 mm，最大偏差 4.27 mm，本轮已接受超标警告。10 点拟合，12 点独立验证，三维 RMS 2.49 mm，XY RMS 1.83 mm，最大三维误差 3.92 mm。相机预测的 Z 均低于笔尖实测值，平均偏差 −1.38 mm，未补偿。该精度仅在标定板覆盖区域验证，悬空点和深度绝对精度待测。
 
-两机的 `data/calibration/reports/2026-12-14/` 保存了 `topcam_right_2026-12-14.pdf` 和同名 JSON。使用 `intrinsics.K` 和 `intrinsics.D` 配对处理彩色图。矩阵 `T_base_camera` 从彩色光学系映射到右臂基座系，平移单位为米。`mujoco.camera_xml` 假设世界系和右臂基座系重合。未替换仿真场景或真机运行参数。
-
-**12 月 14 日仿真重建**　5090 新增独立场景 `d435-right-20261214`，见 [预览和导出方法](../sim/piper_fast_grasp/README.md#2026-12-14-右臂与-topcam-重建)。使用上述标定和右臂基座坐标，12 个验证点渲染 RMS 为 1.87 px。随后补采的裸桌深度用于设置局部水平桌面 Z = +2 mm，仍有数毫米不确定性。40 mm 方块为仿真摆位。真值脚本 12 次均抬升 20 cm 并保持 0.25 s。场景与回放另存于 `outputs/topcam_scene/20261214/`。原场景、权重和部署配置不变。
+**结果文件**　两机的 `data/calibration/reports/2026-12-14/` 保存了 `topcam_right_2026-12-14.pdf` 和同名 JSON。矩阵 `T_base_camera` 从彩色光学系映射到右臂基座系，平移单位为米。`mujoco.camera_xml` 假设世界系与右臂 `base_link` 重合。与 `grasp_top` 渲染图比较时，用配套的 `intrinsics.K` 和 `intrinsics.D` 将实拍彩色图去畸变，保留原 K 和 640 × 480 分辨率。
 
 标定服务重启后，若笔未滑动或重新夹持，可在 `/pen` 恢复最近一次尚未确认的笔尖姿态。恢复会复制到新会话。笔尖 RMS 超过 2 mm 或最大偏差超过 4 mm 时，可在求解有效的前提下点「接受当前误差，继续标定」。网页、会话和最终报告保留警告，后续拟合与验证规则不变。
 
 在笔尖页点「开启实时画面」可并排查看 TopCam、目标局部放大和定格参考。橙色准星沿用定格照片上的角点像素，不随遮挡跳动。保持板和相机固定，对准后记录触点。重拍会重选可见点。预览会在拍照前释放相机，切到后台后需手动重开。
+
+### TopCam 的 MuJoCo 重建与回放 · 2026-12-14
+
+5090 在 `ae1c57b` 新增独立场景 `d435-right-20261214`，七轴采用 `next_20261214_121443` 的辨识参数。保留 `original`、`d435-right` 和 `d435-right-cube`。重建时核对过这三套场景，开关重力补偿两种情况下编译结果均与改动前一致。
+
+**打开场景**　在 5090 仓库根目录运行 `.venv-lift/bin/python -m sim.piper_fast_grasp.topcam_scene` 查看静态顶视图，追加 `--camera grasp_detail` 看侧面。见[预览和独立导出](../sim/piper_fast_grasp/README.md#2026-12-14-右臂与-topcam-重建)。原始演示保存在本机 `outputs/topcam_scene/20261214/`，含双视角视频 `lift20.mp4`、独立包 `NERO-TopCam-20261214.zip` 和模型 `scene/scene.xml`。运行 `.venv-lift/bin/python outputs/topcam_scene/20261214/scene/view.py` 回放，追加 `--check` 可无窗口核验。
+
+**桌面与方块**　18:48 补采 24 帧裸桌深度，按标定彩色射线拟合局部桌高 +1.94 mm，出厂射线为 +5.62 mm。模型采用水平面 Z = +2 mm，仍有数毫米不确定性。夹纸板倾角未用于桌面。原始深度统计和复算脚本为同目录的 `table_depth.npz` 和 `table_fit.py`。采集时桌上没有方块。原始 5 × 9 cm 仿真区内，40 mm 方块的摆位中心为 (−440, −18, 22) mm。后续 [20 × 30 cm 居中版](NERO_TOPCAM_WIDE.md#相机居中的-20--30-cm-训练区) 使用 `--centered`，平面中心为 (−410, +18) mm。
+
+**验证范围**　12 个独立笔尖触点的渲染中心与去畸变实拍角点相比，RMS 为 1.87 px，最大误差 2.95 px。原始真值脚本 12/12 次抬升 20 cm 并保持 0.25 s，详见 `scene/pixels.json` 和 `scene/trials.json`。这组结果只验证场景与脚本，视觉策略、1 秒稳持和真机抓取分别见上文记录。
 
 ## 高动态运动控制
 
