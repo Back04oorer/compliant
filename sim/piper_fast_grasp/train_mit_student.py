@@ -14,7 +14,7 @@ from .mit_student import (D435_CUBE, FEATURES, FIT_SHA256, MAX_STEPS, PROFILE, U
                           DEFAULT_HZ, DEFAULT_SCENE, MIT_SCENES, TRIAL_SECONDS, checked_hz, digest, load, network)
 from .deadline_env import SteadyCubeEnv
 from .run_record import record_run, write_json, write_status
-from .student_trial import mit_waypoint
+from .student_trial import jaw_gap_limit, mit_waypoint
 from .timed_eval import timings
 
 
@@ -201,12 +201,13 @@ def rollout(env, actor, case, *, collect=False, trace=None):
             anchor = pose.copy()
         try:
             action, desired, tips = controller.predict(state, pose)
-            target = mit_waypoint(desired, env.target, state, env.period)
+            target = mit_waypoint(desired, env.target, state, env.period, fast_close=controller.fast_close)
             if not collect:
                 controller.check(state, pose, target, tips, None, anchor)
             arm_error = float(max(abs(target[:7]-state.q)))
             width_error = float(abs(target[7]-state.width))
-            if (width_error > .008 or not 0 <= target[7] <= .100
+            if (width_error > jaw_gap_limit(target[7], state.width, fast_close=controller.fast_close)
+                    or not 0 <= target[7] <= .100
                     or abs(target[7]-env.target[7]) > .16*env.period+1e-8):
                 raise ValueError("Bridge limits")
         except ValueError as error:

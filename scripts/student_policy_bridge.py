@@ -46,6 +46,7 @@ class PolicyJS:
         self.active = False
         self.paused_target = None
         self.timed = self.mit = False
+        self.fast_close = False
         self.last_command = None
 
     def wait_mode(self, js, sent_at):
@@ -75,6 +76,7 @@ class PolicyJS:
         if not state.ready or max(map(abs, state.qd)) > .1:
             raise ValueError("需要静止的 MIT 保持反馈")
         self.jaw_step = .16/control_hz
+        self.fast_close = self.mit and control_hz == 100 and os.environ.get("BRIAN_STUDENT_TOPCAM") == "student"
         self.mode = "direct_mit" if self.mit else ("timed_js" if self.timed else "js")
         seed = [*state.q, state.width]
         if self.timed and self.paused_target is not None:
@@ -89,7 +91,7 @@ class PolicyJS:
         self.last_command = (seed, sent_at)
         entered = self.wait_mode(not self.mit, sent_at)
         self.record("mit_started" if self.mit else "js_confirmed",
-                    profile=profile, control_hz=control_hz, feedback=asdict(entered))
+                    profile=profile, control_hz=control_hz, fast_close=self.fast_close, feedback=asdict(entered))
         return seed if self.timed else [*entered.q, entered.width]
 
     def confirmed(self, state):
@@ -126,6 +128,9 @@ class PolicyJS:
         jaw_gap = TIMED_WIDTH_GAP if self.timed else .0025
         if target.shape != (8,) or not np.isfinite(target).all():
             raise ValueError("策略目标必须包含八个有限数值")
+        if self.fast_close:
+            from sim.piper_fast_grasp.student_trial import jaw_gap_limit
+            jaw_gap = jaw_gap_limit(target[7], state.width, fast_close=True, normal=jaw_gap)
         jaw_error = abs(target[7]-state.width)
         if jaw_error > jaw_gap:
             raise ValueError(f"策略目标超出最新反馈的小步范围，夹爪差 {jaw_error*1000:.2f} mm"

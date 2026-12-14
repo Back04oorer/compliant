@@ -14,7 +14,7 @@ from .mit_fp_vision import ROOT, SPLITS, plant
 from .mit_ppo import UNITS, save
 from .mit_student import (FEATURES, MIT_SCENES, TOPCAM_SCENE, MitStudent, digest, load)
 from .run_record import record_run, write_json, write_status
-from .student_trial import mit_waypoint
+from .student_trial import jaw_gap_limit, mit_waypoint
 from .timed_eval import timings
 
 TEACHER = ROOT/'outputs/pose_student/mit_ppo_topcam_20261214_100hz_mj410_06/paired/student.pt'
@@ -66,9 +66,10 @@ def rollout(p, row, actor, oracle, collect):
         state = SimpleNamespace(q=q, width=width, qd=p.data.qvel[p.dofs])
         try:
             action, desired, tips = ctrl.predict(state, pose)
-            target = mit_waypoint(desired, p.target, state, p.period)
+            target = mit_waypoint(desired, p.target, state, p.period, fast_close=ctrl.fast_close)
             ctrl.check(state, pose, target, tips, area, pose if p.steps else None)
-            if abs(target[7]-width) > .008 or not 0. <= target[7] <= .1:
+            if (abs(target[7]-width) > jaw_gap_limit(target[7], width, fast_close=ctrl.fast_close)
+                    or not 0. <= target[7] <= .1):
                 raise ValueError('Gripper bridge bounds')
         except ValueError as exc:
             result['error'] = str(exc)

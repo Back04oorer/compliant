@@ -67,7 +67,11 @@ def validate(target, observed_at, feedback, *, recovery_origin=None, wrist_home=
                     raise ValueError("J6 未取得相符的 CAN 发送回显，停止移动")
         elif not direct_mit and gap > (TIMED_ARM_GAP if timed else .024):
             raise ValueError("关节目标偏离最新反馈")
-    if not 0 <= target[7] <= .1 or abs(target[7]-feedback.width) > (TIMED_WIDTH_GAP if timed else .004):
+    gap = TIMED_WIDTH_GAP if timed else .004
+    if direct_mit and os.environ.get("BRIAN_STUDENT_TOPCAM") == "student":
+        from sim.piper_fast_grasp.student_trial import jaw_gap_limit
+        gap = jaw_gap_limit(target[7], feedback.width, fast_close=True, normal=gap)
+    if not 0 <= target[7] <= .1 or abs(target[7]-feedback.width) > gap:
         raise ValueError("夹爪目标偏离最新开度")
 
 

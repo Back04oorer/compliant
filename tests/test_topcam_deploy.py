@@ -10,6 +10,54 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_topcam_closing_lead_preserves_arm_slew_and_contact():
+    from sim.piper_fast_grasp.student_trial import mit_waypoint, jaw_gap_limit
+    arm = np.linspace(-.3, .3, 7)
+    def waypoint(measured, previous, desired, fast=True):
+        target = mit_waypoint(np.r_[arm, desired], np.r_[arm+.01, previous],
+                              SimpleNamespace(width=measured), .01, fast_close=fast)
+        np.testing.assert_array_equal(target[:7], arm)
+        assert abs(target[7]-previous) <= .001600001
+        assert abs(target[7]-measured) <= jaw_gap_limit(target[7], measured, fast_close=fast)
+        return target[7]
+
+    assert waypoint(.056, .050, .023) == pytest.approx(.0484)
+    assert waypoint(.056, .050, .023, False) == pytest.approx(.050)
+    assert waypoint(.056, .040, .023) == pytest.approx(.040)
+    assert waypoint(.045, .035, .023) == pytest.approx(.034)
+    for args in [(.040, .034, .023), (.039, .034, .023), (.050, .056, .09)]:
+        assert waypoint(*args) == waypoint(*args, False)
+
+
+@pytest.mark.parametrize("policy,enabled", [("student", True), ("04", False), ("06", False), ("", False)])
+def test_fast_close_bridge_is_directional_and_student_only(monkeypatch, policy, enabled):
+    pytest.importorskip("rclpy")
+    monkeypatch.syspath_prepend(str(ROOT/"scripts"))
+    monkeypatch.syspath_prepend(str(ROOT/"dual_arm_teleop/scripts"))
+    import time
+    from student_feedback import Feedback
+    from student_policy_bridge import PolicyJS
+    from student_right_bridge import validate
+    monkeypatch.setenv("BRIAN_STUDENT_TOPCAM", policy)
+    session = PolicyJS(lambda: Feedback([0.]*7, [0.]*7, .076, 0., True, time.monotonic()), Mock(), None, Mock())
+    session.enter("mit_sysid_121443_v5", control_hz=100)
+    for measured, command, ok in [(.056, .040, enabled), (.050, .034, enabled),
+                                  (.060, .041, False), (.045, .033, False),
+                                  (.055, .070, False), (.040, .034, True)]:
+        state = session.read()
+        state.width = measured
+        target = [*state.q, command]
+        for check in (lambda: session.check_target(state, target),
+                      lambda: validate(target, state.stamp, state, change_mode=True, timed=True, direct_mit=True)):
+            if ok:
+                check()
+            else:
+                with pytest.raises(ValueError, match="夹爪"):
+                    check()
+    with pytest.raises(ValueError, match="1.6 mm"):
+        session.target(dict(target=[0.]*7+[.070], image_time=time.monotonic()))
+
+
 @pytest.fixture
 def timeline(monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT/'dual_arm_teleop/scripts'))

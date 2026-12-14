@@ -13,6 +13,7 @@ from .model import D435_CUBE, D435_20261214, URDF
 from .student_guard import StudentChecks, TOPCAM_SCENE
 
 PROFILE = "mit_sysid_121443_v5"
+TOPCAM_STUDENT_SHA256 = "3dd867220152a9bf45f9b68d27d63f3660d44401d592f2de7e0ee3110deea72d"
 CHECKPOINT = Path(__file__).resolve().parents[2]/"outputs/pose_student"/PROFILE/"student.pt"
 FIT_SHA256 = "2efb0df2d593e1a4ae0e3a2dcd153e73159525c68af366ec91c1a5223385d0f3"
 DEFAULT_HZ = 50
@@ -50,6 +51,8 @@ def load(path=CHECKPOINT):
     actor = network()
     actor.scene_name = scene_name
     actor.control_hz = checked_hz(saved.get("control_hz", DEFAULT_HZ))
+    # Only the deployed distilled Student uses the measured closing response.
+    actor.fast_close = scene_name == TOPCAM_SCENE and actor.control_hz == 100 and digest(path) == TOPCAM_STUDENT_SHA256
     actor.load_state_dict(saved["actor"])
     if not all(torch.isfinite(p).all() for p in actor.parameters()):
         raise ValueError("MIT Student 权重无效")
@@ -175,6 +178,7 @@ class MitStudent(StudentChecks):
             raise ValueError("MIT 策略与仿真场景不一致")
         self.env = env if env is not None else VerticalLift20Env(scene=MIT_SCENES[self.scene_name])
         self.center = None if self.scene_name == DEFAULT_SCENE else self.env.layout_center
+        self.fast_close = getattr(actor, "fast_close", False)
         self.env.control_hz = self.control_hz
         self.progress = None
 

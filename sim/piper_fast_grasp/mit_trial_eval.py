@@ -52,7 +52,8 @@ def trial_episode(p, ctrl, case, *, camera=None):
         if op == 'target':
             packet.update(kw)
             target = np.array(kw['target'])
-            if (abs(target[7]-state.width) > .008
+            gap = student_trial.jaw_gap_limit(target[7], state.width, fast_close=ctrl.fast_close)
+            if (abs(target[7]-state.width) > gap
                     or abs(target[7]-p.target[7]) > .16*p.period+1e-8 or not 0 <= target[7] <= .1):
                 raise ValueError("Command outside bridge limits")
             p.target = target

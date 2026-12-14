@@ -27,7 +27,7 @@ if [[ "${1:-}" =~ ^(deploy|deploy-mit|topcam|bridge|start-pose|check-start-path)
     unset PYTHONPATH PYTHONHOME VIRTUAL_ENV LD_LIBRARY_PATH
     source /opt/ros/jazzy/setup.bash
     source dual_arm_teleop/install/local_setup.bash
-    export PYTHONPATH="$PWD/dual_arm_teleop/scripts:${PYTHONPATH:-}"
+    export PYTHONPATH="$PWD:$PWD/dual_arm_teleop/scripts:${PYTHONPATH:-}"
     if [[ "$1" == deploy ]]; then exec /usr/bin/python3 scripts/student_deploy.py; fi
     if [[ "$1" == deploy-mit ]]; then exec /usr/bin/python3 scripts/student_deploy.py --mit-sysid; fi
     if [[ "$topcam_mode" == check ]]; then exec /usr/bin/python3 scripts/student_deploy.py --topcam "$policy" --check; fi

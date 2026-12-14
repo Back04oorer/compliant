@@ -18,7 +18,7 @@ GRIPPER = ROOT / "config/student_right_gripper.json"
 SERIAL = "947522072236"
 SIZE = (640, 480)
 CANDIDATES = {
-    "student": ("topcam_fp_06_distill_01/fit", "3dd867220152a9bf45f9b68d27d63f3660d44401d592f2de7e0ee3110deea72d"),
+    "student": ("topcam_fp_06_distill_01/fit", mit_student.TOPCAM_STUDENT_SHA256),
     "04": ("mit_ppo_topcam_20261214_100hz_mj410_04", "1ddf0cccfa9c138673f637bd621a5398b1bd72f485e01a793aca89ccd544df62"),
     "06": ("mit_ppo_topcam_20261214_100hz_mj410_06/paired", "48af9efe5c11bea53e05f8bc49d7180fcf611221facc0f8fe06ab3ed8c789020"),
 }
@@ -77,6 +77,10 @@ class TopCam:
 
 
 def offline_check(ctrl, camera):
+    if ctrl.fast_close:
+        from .student_trial import TOPCAM_CLOSE_LEAD
+        print(f"TopCam Student 闭爪提前量最大 {TOPCAM_CLOSE_LEAD*1000:.0f} mm，"
+              "40 mm 起恢复原范围，张爪与回位不变。", flush=True)
     state = SimpleNamespace(q=ctrl.env.start_joints, width=.076, qd=np.zeros(7))
     pose = np.r_[camera.area.center, 1., 0., 0., 0.]
     _, target, tips = ctrl.predict(state, pose)

@@ -12,19 +12,32 @@ STARTUP_SECONDS = .14
 IK_JOINT_STEP = .055  # Training IK step cap (rad at 50 Hz).
 STATIONARY_LEAD = .004  # rad of position error while starting from rest.
 JAW_TRACKING_LEAD = .006  # Leave 2 mm before the independent ROS bridge rejects a target.
+TOPCAM_CLOSE_LEAD = .016
+# End the extra lead at the original 40 mm cube's nominal contact opening.
+TOPCAM_CLOSE_FLOOR = .040 - JAW_TRACKING_LEAD
 
 
-def jaw_waypoint(desired, previous, measured, dt):
+def jaw_gap_limit(command, measured, *, fast_close, normal=.008):
+    """Allow the same 2 mm of feedback skew in the bridge and offline evaluator."""
+    if fast_close and TOPCAM_CLOSE_FLOOR-1e-12 <= command < measured:
+        return TOPCAM_CLOSE_LEAD + (normal-JAW_TRACKING_LEAD)
+    return normal
+
+
+def jaw_waypoint(desired, previous, measured, dt, *, fast_close=False):
     # Let the fingers catch up under load without forcing a reversal.
     delta = np.clip(desired-previous, -.16*dt, .16*dt)
-    lower = min(0., measured-JAW_TRACKING_LEAD-previous)
+    floor = measured-JAW_TRACKING_LEAD
+    if fast_close:
+        floor = min(floor, max(TOPCAM_CLOSE_FLOOR, measured-TOPCAM_CLOSE_LEAD))
+    lower = min(0., floor-previous)
     upper = max(0., measured+JAW_TRACKING_LEAD-previous)
     return previous+np.clip(delta, lower, upper)
 
 
-def mit_waypoint(desired, ref, state, dt):
+def mit_waypoint(desired, ref, state, dt, *, fast_close=False):
     """The same absolute seven-axis IK target goes to MuJoCo and the MIT follower."""
-    return np.r_[desired[:7], jaw_waypoint(desired[7], ref[7], state.width, dt)]
+    return np.r_[desired[:7], jaw_waypoint(desired[7], ref[7], state.width, dt, fast_close=fast_close)]
 
 
 def timed_waypoint(desired, ref, state, dt, elapsed, travel):
@@ -261,7 +274,8 @@ class StudentTrial:
         if dt <= 0:
             return
         if self.mit:
-            target = mit_waypoint(desired, self.ref, state, dt)
+            target = mit_waypoint(desired, self.ref, state, dt,
+                                  fast_close=getattr(self.ctrl, "fast_close", False))
             # MIT sends the predicted arm target directly. Only the jaw slews.
             self.ctrl.check(state, pose, target, tips, self.area, self.anchor)
             velocity = (target-self.ref)/dt
