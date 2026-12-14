@@ -4,7 +4,9 @@
 
 ## TUI 菜单 · 2026-12-15
 
-Legion 新开 `tui`，1 激活 CAN，2 遥操作，3 相机预览，4 录制，5 NEXT 外力矩估计，6 相机标定，7 右臂抓取。遥操作的 `2 → 3` 为右主臂力反馈对比。录制统一到 `4 → 1` 夹爪原始数据（MCAP）和 `4 → 2` NEXT 示范（H5）。NEXT 只支持 MIT，菜单 5 依次为检查、训练、推理、动作预览、数据范围。菜单 7 每次进入默认[20 × 30 cm 居中版](NERO_TOPCAM_CENTERED_02.md)，C 选居中版，S 选 5 × 9 cm，W 选 30 × 30 cm。离线自检选 `7 → 5`，真机部署选 `7 → 4`。
+Legion 新开 `tui`，1 激活 CAN，2 启动新版右从臂并使能或查看日志，3 遥操作（1 右主臂、2 力反馈对比），4 相机预览，5 录制（1 夹爪、2 NEXT），6 NEXT 外力矩估计，7 相机标定，8 右臂抓取。抓取默认[20 × 30 cm 居中版](NERO_TOPCAM_CENTERED_02.md)，依次为 1 只读检查、2 预览、3 真机部署、4 离线自检。
+
+遥操作和抓取共用 `outputs/topcam_fp_student_20261214_100hz/dual_arm_teleop/teleop` 的右从臂。日志页按 b 后保持运行，再选 2 查看日志。切换抓取前先停右主臂，策略退出后再启动主臂。日志页按 Ctrl+C 或退出托管从臂的 TUI 会停止从臂。本次只做离线验证。
 
 ## 设备与环境
 
@@ -16,19 +18,19 @@ Legion 新开 `tui`，1 激活 CAN，2 遥操作，3 相机预览，4 录制，5
 
 **当前训练区 20 × 30 cm**　5090 的 `mit_ppo` 和 `mit_fp_vision` 通过 `--centered` 选择相机画面中心在桌面的投影，中心 X −41.0、Y +1.8 cm。最新实验 `outputs/pose_student/topcam_center_20x30_02/` 复用 01 蒸馏学生，加入抬升反馈和倾角权重调整。逐帧 FoundationPose 在原测试组从 9/48 提高到 38/48，独立验证组从 7/48 提高到 43/48。近基座边缘仍易失败，仿真关节速度峰值增大。见[抬升反馈实验](NERO_TOPCAM_WIDE.md#抬升反馈实验)。
 
-**Legion 菜单 7**　新开的 TUI 默认 20 × 30 cm 抬升反馈版。Legion 本机提交 `d40b87a`，独立目录 `outputs/topcam_fp_center_20x30_02_100hz/`。96 条轨迹、24,006 步离线推理和模拟驱动回放通过，81 个成功回合末端反馈通过回位路径检查。接入时原版仍在运行，未占用真机或相机，未做新版实机只读验收和抓取。见[切换与验证](NERO_TOPCAM_CENTERED_02.md)。
+**Legion 菜单 8**　新开的 TUI 默认 20 × 30 cm 抬升反馈版。Legion 本机提交 `d40b87a`，独立目录 `outputs/topcam_fp_center_20x30_02_100hz/`。96 条轨迹、24,006 步离线推理和模拟驱动回放通过，81 个成功回合末端反馈通过回位路径检查。接入时原版仍在运行，未占用真机或相机，未做新版实机只读验收和抓取。见[切换与验证](NERO_TOPCAM_CENTERED_02.md)。
 
 **30 cm 从头训练对照**　5090 的 `outputs/pose_student/topcam_30cm_scratch_01/expand/student.pt` 是从随机初始化、先在中心学稳持再扩区的 PPO 教师。含夹爪延迟的真值位姿测试中，随机摆位成功 13/48，固定网格 38/147。对照旧教师分别为 10/48 和 39/147。此次仅完成仿真教师训练和评估，详见[训练记录](NERO_TOPCAM_WIDE.md#从头训练对照)。
 
-**30 × 30 cm 实验版**　Legion 新开菜单 7 按 W 选择。48 个新摆位上，真值位姿闭环成功 13 次，FoundationPose 闭环成功 2 次、碰桌 0 次、碰方块顶面 6 次。完成 Legion 离线回放，真机成功率待测。见[实验记录](NERO_TOPCAM_WIDE.md)。
+**30 × 30 cm 实验版**　Legion 新开菜单 8 按 W 选择。48 个新摆位上，真值位姿闭环成功 13 次，FoundationPose 闭环成功 2 次、碰桌 0 次、碰方块顶面 6 次。完成 Legion 离线回放，真机成功率待测。见[实验记录](NERO_TOPCAM_WIDE.md)。
 
 **21:45 闭爪滞后**　126 步后空夹停止。实测闭爪约 62 mm/s，低位开始抬升时仍开 56.1 mm。当时的 5 × 9 cm 蒸馏 Student 在大开度闭爪时把目标相对反馈的最大提前量从 6 mm 改到 16 mm，接近 40 mm 时恢复原设定。未改七轴、力、每步开度变化上限和 R 回位。带估计延迟的 MuJoCo 配对测试从 0/72 到 52/72，未做修改后的真机抓取。详见[闭爪记录](NERO_TOPCAM_STUDENT_DEPLOY.md#闭爪响应)。
 
-**轮间回位**　菜单 7 → 4 的窗口在本轮结束或暂停后显示 R。按键会在原位松开负载并张至 100 mm，七轴保持全开回训练起点，再恢复 76 mm、确认 MIT、重置策略并重新定位。回位中 S 停止，成功后等 READY 再按 G 或 N。低位可能因方块预留区间隙不足被拒绝，详见[操作说明](NERO_TOPCAM_STUDENT_DEPLOY.md)。仅做离线验证，未做真机回位。
+**轮间回位**　菜单 8 → 3 的窗口在本轮结束或暂停后显示 R。按键会在原位松开负载并张至 100 mm，七轴保持全开回训练起点，再恢复 76 mm、确认 MIT、重置策略并重新定位。回位中 S 停止，成功后等 READY 再按 G 或 N。低位可能因方块预留区间隙不足被拒绝，详见[操作说明](NERO_TOPCAM_STUDENT_DEPLOY.md)。仅做离线验证，未做真机回位。
 
 **21:36 实机记录与后续改动**　连续运行 44 步后，下一目标触发下探偏差检查，转 MIT 保持。已在 5090 和 Legion 的 TopCam 100 Hz 路径取消该检查，离线复算通过，未再执行真机运动。第 37 步的指令目标换算到夹爪中心低于模型桌面约 14 mm，实测反馈未到该位置。运动偏差仍待排查，详见[部署记录](NERO_TOPCAM_STUDENT_DEPLOY.md#实机下探记录)。
 
-**Legion 蒸馏版候选**　在 Legion 新开 `tui` 选 **7 → S**，见[现场操作及验证范围](NERO_TOPCAM_STUDENT_DEPLOY.md)。子菜单 5 离线自检，1 启动兼容从臂并使能，日志页按 b 回到子菜单，2 只读检查，3 预览，4 部署。独立安装在 `outputs/topcam_fp_student_20261214_100hz/`。100 Hz MIT 直发，30 Hz FoundationPose 与仿真共用夹爪位移预测和残差检查，按图像时间插值 CAN。两机回放对上 135 条轨迹、29,049 步，另有 124 帧合成 RGB-D 回放通过。现场原从臂缺少 `student_direct_mit_prefix`，需在空载、停用旧任务后由操作员启动兼容的右从臂。未接管旧进程、未做真机抓取。
+**Legion 蒸馏版候选**　在 Legion 新开 `tui` 选 **8 → S**，见[现场操作及验证范围](NERO_TOPCAM_STUDENT_DEPLOY.md)。子菜单 4 离线自检，主菜单 2 启动兼容从臂并使能。独立安装在 `outputs/topcam_fp_student_20261214_100hz/`。100 Hz MIT 直发，30 Hz FoundationPose 与仿真共用夹爪位移预测和残差检查，按图像时间插值 CAN。两机回放对上 135 条轨迹、29,049 步，另有 124 帧合成 RGB-D 回放通过。现场原从臂缺少 `student_direct_mit_prefix`，需在空载、停用旧任务后由操作员启动兼容的右从臂。未接管旧进程、未做真机抓取。
 
 **FoundationPose 蒸馏**　5090 用 06/paired 的 PPO 作真值位姿 teacher，在实际 FoundationPose 估计输入上完成两轮[策略蒸馏和闭环复核](NERO_MIT_FP_DISTILL.md)。候选为 `outputs/pose_student/topcam_fp_06_distill_01/fit/student.pt`。原跟踪方式在快速抬升时连续丢失深度，两种策略都为 0/96。仿真用夹爪反馈预测跟踪初值、按预测残差检查跳变后，原 PPO 和蒸馏 student 都通过 117/144，碰桌均为 0。图像与反馈按仿真时钟同步。真实视觉时延、接触和成功率待验证，未切换真机策略。
 
@@ -38,11 +40,11 @@ Legion 新开 `tui`，1 激活 CAN，2 遥操作，3 相机预览，4 录制，5
 
 ### 顶视相机标定 · 2026-12-14
 
-在 Legion 新开 `tui` 选 **6**，通过 `scripts/topcam_calibration` 启动仓库内的 [RealSense 标定工具](../camera_calibration/README.md)。本机网页点「打开相机」才取流，终端按 Ctrl+C 停服并返回菜单。首次试读的 `outputs/topcam-08a4af3f/` 独立服务已停止。使用 `realsense` 入口和 SDK 序列号 `947522072236`，原 `gui` 入口会把单帧切成左右两幅。结果另存于 `data/calibration/top_rgb/`。
+在 Legion 新开 `tui` 选 **7**，通过 `scripts/topcam_calibration` 启动仓库内的 [RealSense 标定工具](../camera_calibration/README.md)。本机网页点「打开相机」才取流，终端按 Ctrl+C 停服并返回菜单。首次试读的 `outputs/topcam-08a4af3f/` 独立服务已停止。使用 `realsense` 入口和 SDK 序列号 `947522072236`，原 `gui` 入口会把单帧切成左右两幅。结果另存于 `data/calibration/top_rgb/`。
 
 Legion 的 `rgb-20261214-161834-83e40224` 已完成 640 × 480、30 FPS 实板采集。14 张拟合，另 10 张验证，出厂与拟合的重投影 RMS 分别为 0.442 和 0.345 px。拟合矩阵和畸变系数应配套使用。
 
-选 6 后在网页右上进入「笔尖手眼标定」或访问 `/pen`。只读订阅已有右从臂 `/slave_right/joint_states_single`，按同一固定点的不同姿态求笔尖偏移，再按 A4 板定格图分组触点。完整板为 12 点拟合和 12 点验证。结果另存到 `data/calibration/top_pen/pen-*/result.json`。
+选 7 后在网页右上进入「笔尖手眼标定」或访问 `/pen`。只读订阅已有右从臂 `/slave_right/joint_states_single`，按同一固定点的不同姿态求笔尖偏移，再按 A4 板定格图分组触点。完整板为 12 点拟合和 12 点验证。结果另存到 `data/calibration/top_pen/pen-*/result.json`。
 
 **12 月 14 日实测**　`pen-20261214-173457-19adc015` 使用上述 RGB 内参。9 个笔尖姿态的 RMS 为 2.75 mm，最大偏差 4.27 mm，本轮已接受超标警告。10 点拟合，12 点独立验证，三维 RMS 2.49 mm，XY RMS 1.83 mm，最大三维误差 3.92 mm。相机预测的 Z 均低于笔尖实测值，平均偏差 −1.38 mm，未补偿。仅验证了板面区域，裸桌高度和深度精度待测。
 

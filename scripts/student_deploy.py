@@ -130,7 +130,7 @@ def deploy(node, *, mit=False, topcam=None):
         deadline = time.monotonic() + 20
         while not client.wait_for_service(timeout_sec=.2):
             if time.monotonic() >= deadline or not Path(f"/proc/{int(owner)}").exists():
-                raise RuntimeError("right follower 启动未就绪，请查看 teleop 菜单的 follower 日志")
+                raise RuntimeError("right follower 启动未就绪，请在启动从臂的 tui 主菜单选 2 查看日志")
     else:
         require_follower(interface)
     if not client.wait_for_service(timeout_sec=3):

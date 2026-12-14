@@ -1,3 +1,4 @@
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -13,6 +14,16 @@ import dual_can
 from pure_teleop.internal.can_setup import CanLink
 
 
+def install_driver(base, body):
+    package = base / "outputs/topcam_fp_student_20261214_100hz"
+    driver = package / "dual_arm_teleop/teleop"
+    driver.parent.mkdir(parents=True)
+    driver.write_text(body)
+    driver.chmod(0o755)
+    (package / "topcam.sha256").write_text(
+        f"{hashlib.sha256(driver.read_bytes()).hexdigest()}  dual_arm_teleop/teleop\n")
+
+
 class TuiMenuTest(unittest.TestCase):
     def test_menu_routes(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -23,9 +34,10 @@ class TuiMenuTest(unittest.TestCase):
             stub = work / "teleop"
             stub.write_text('#!/bin/sh\necho "$*" >> calls\necho "driver $*"\n')
             stub.chmod(0o755)
+            install_driver(base, stub.read_text())
             with pexpect.spawn(str(base / "tui"), encoding="utf-8", timeout=5,
                                env=dict(os.environ, XDG_STATE_HOME=tmp)) as menu:
-                for choice in ("1", "2", "2", "1"):
+                for choice in ("1", "3", "1", "b", "2"):
                     menu.expect_exact("选择 >")
                     menu.sendline(choice)
                 menu.expect_exact("driver right follower --require-up")
@@ -42,11 +54,15 @@ class TuiMenuTest(unittest.TestCase):
             for name in ("dual_arm_teleop", "scripts"):
                 (base / name).mkdir()
             shutil.copy2(ROOT.parent / "tui", base / "tui")
-            follower = base / "dual_arm_teleop/teleop"
-            follower.write_text('#!/bin/sh\necho $$ >> followers\necho starting-up\nsleep .3\necho feedback-ready >&2\nexec sleep 30\n')
-            deploy = base / "scripts/student_right"
-            deploy.write_text('#!/bin/sh\nkill -0 "$BRIAN_TUI_FOLLOWER_PID" && echo "$BRIAN_TUI_FOLLOWER_PID" >> sessions\n')
-            for tool in (follower, deploy):
+            install_driver(base, '#!/bin/sh\necho $$ >> followers\necho starting-up\nsleep .3\necho feedback-ready >&2\nexec sleep 30\n')
+            leader = base / "dual_arm_teleop/teleop"
+            leader.write_text('#!/bin/sh\necho leader-ready\nexec sleep 30\n')
+            package = base / "outputs/topcam_fp_center_20x30_02_100hz"
+            deploy = package / "scripts/student_right"
+            deploy.parent.mkdir(parents=True)
+            (package / "topcam.sha256").touch()
+            deploy.write_text('#!/bin/sh\nkill -0 "$BRIAN_TUI_FOLLOWER_PID" && echo "$BRIAN_TUI_FOLLOWER_PID $*" >> sessions\n')
+            for tool in (leader, deploy):
                 tool.chmod(0o755)
             with pexpect.spawn(str(base / "tui"), encoding="utf-8", timeout=5,
                                env=dict(os.environ, XDG_STATE_HOME=tmp)) as menu:
@@ -54,21 +70,28 @@ class TuiMenuTest(unittest.TestCase):
                     menu.expect_exact("选择 >")
                     menu.sendline(key)
                 choose("2")
-                choose("1")
                 menu.expect_exact("starting-up")
                 menu.expect_exact("feedback-ready")
                 menu.send("b")
-                choose("5")
-                choose("5")
-                choose("2")
+                choose("3")
                 choose("1")
+                menu.expect_exact("leader-ready")
+                menu.sendcontrol("c")
+                choose("b")
+                choose("8")
+                for key in ("1", "3", "b"):
+                    menu.expect_exact("TopCam >")
+                    menu.sendline(key)
+                choose("2")
                 menu.expect_exact("feedback-ready")
                 menu.sendcontrol("c")
                 menu.expect_exact("right follower 已停止")
                 choose("q")
                 menu.expect(pexpect.EOF)
-            pid = (follower.parent / "followers").read_text().strip()
-            self.assertEqual((follower.parent / "sessions").read_text().splitlines(), [pid, pid])
+            work = base / "dual_arm_teleop"
+            pid = (work / "followers").read_text().strip()
+            self.assertEqual((work / "sessions").read_text().splitlines(),
+                             [f"{pid} topcam check centered", f"{pid} topcam deploy centered"])
             with self.assertRaises(ProcessLookupError):
                 os.kill(int(pid), 0)
 
@@ -93,10 +116,10 @@ class TuiMenuTest(unittest.TestCase):
                        PYTHONHOME="/ros", VIRTUAL_ENV="/other", LD_LIBRARY_PATH="/other")
             project = base / "camera_calibration"
             with pexpect.spawn(str(base / "tui"), encoding="utf-8", timeout=5, env=env) as menu:
-                menu.expect_exact("8. TopCam 相机标定")
+                menu.expect_exact("7. TopCam 相机标定")
                 menu.expect_exact("选择 >")
                 self.assertFalse((project / "args").exists())
-                menu.sendline("8")
+                menu.sendline("7")
                 menu.expect_exact("rgb-ready")
                 self.assertEqual((project / "args").read_text().splitlines(), [
                     "run", "--locked", "--no-dev", "--extra", "realsense",
@@ -108,7 +131,7 @@ class TuiMenuTest(unittest.TestCase):
                 menu.expect_exact("选择 >")
                 with self.assertRaises(ProcessLookupError):
                     os.kill(int((project / "pid").read_text()), 0)
-                menu.sendline("8")
+                menu.sendline("7")
                 menu.expect_exact("异常退出（7）")
                 menu.expect_exact("选择 >")
                 menu.sendline("q")

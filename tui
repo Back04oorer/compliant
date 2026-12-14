@@ -4,7 +4,6 @@ cd "$(dirname "$(realpath "$0")")/dual_arm_teleop"
 
 follower_pid=
 follower_log=
-follower_driver=
 topcam_dir=../outputs/topcam_fp_student_20261214_100hz
 topcam_centered_dir=../outputs/topcam_fp_center_20x30_02_100hz
 topcam_wide_dir=../outputs/topcam_fp_wide_20261214_100hz
@@ -15,7 +14,6 @@ stop_follower() {
   kill -TERM -- "-$follower_pid" 2>/dev/null || kill -TERM "$follower_pid" 2>/dev/null || true
   wait "$follower_pid" 2>/dev/null || true
   follower_pid=
-  follower_driver=
   unset BRIAN_TUI_FOLLOWER_PID
 }
 close_log_view() {
@@ -44,30 +42,22 @@ check_follower() {
 show_follower() {
   check_follower
   local lines=20 stop_requested=0 key read_status
-  local driver=${1:-./teleop} menu=主菜单
-  if [[ "$driver" != ./teleop ]]; then menu=' TopCam 菜单'; fi
-  if [[ -n "$follower_pid" && "$driver" != "$follower_driver" ]]; then
-    echo '本窗口已启动另一版 right follower。请回原日志页，确认空载后按 Ctrl+C 停止，再切换版本。'
-    return 1
-  fi
+  local driver="$topcam_dir/dual_arm_teleop/teleop"
   if [[ -z "$follower_pid" ]]; then
-    if [[ "$driver" != ./teleop ]]; then
-      (cd "$topcam_dir" && sha256sum --quiet -c topcam.sha256) || {
-        echo 'TopCam 部署校验失败，未启动从臂。' >&2
-        return 1
-      }
+    if [[ ! -x "$driver" ]] || ! (cd "$topcam_dir" && sha256sum --quiet -c topcam.sha256); then
+      echo '新版右从臂驱动缺失或部署校验失败，未启动从臂。' >&2
+      return 1
     fi
     local log_dir="${XDG_STATE_HOME:-$HOME/.local/state}/brian"
     mkdir -p "$log_dir" || return 1
     follower_log=$(mktemp "$log_dir/right-follower-XXXXXX.log") || return 1
     setsid env PYTHONUNBUFFERED=1 "$driver" right follower --require-up </dev/null >"$follower_log" 2>&1 &
     follower_pid=$!
-    follower_driver=$driver
     export BRIAN_TUI_FOLLOWER_PID="$follower_pid"
     lines=+1
   fi
   echo "right follower 实时日志 $follower_log"
-  echo "按 b 返回${menu}并保持 follower 运行，按 Ctrl+C 停止 follower。"
+  echo "按 b 返回主菜单并保持 follower 运行，按 Ctrl+C 停止 follower。"
   trap 'stop_requested=1' INT
   tail -n "$lines" --follow --sleep-interval=.1 --pid="$follower_pid" "$follower_log" &
   log_view_pid=$!
@@ -76,7 +66,7 @@ show_follower() {
       if [[ "$key" == [bB] ]]; then
         close_log_view
         trap - INT
-        echo "已返回${menu}，right follower 继续运行。"
+        echo "已返回主菜单，right follower 继续运行。"
         return 0
       fi
     else
@@ -93,18 +83,23 @@ show_follower() {
     echo "right follower 已退出。日志 $follower_log"
   fi
   trap - INT
-  return 1  # Stay in the teleop menu after a stop or driver exit.
+  return 1
 }
 
 main_menu() {
   printf '\nBrian\n'
   echo '  1. 激活 CAN 口'
-  echo '  2. teleop'
-  echo '  3. FoundationPose 相机预览'
-  echo '  4. 录制（夹爪原始数据 / NEXT 动作示范）'
-  echo '  5. NEXT 右从臂外力矩估计（检查、训练、推理）'
-  echo '  6. TopCam 相机标定（RGB 内参 / 右臂笔尖手眼标定 · A4）'
-  echo '  7. TopCam 蒸馏 Student · 右臂抓取（100 Hz MIT + FoundationPose 跟踪预测）'
+  if [[ -n "$follower_pid" ]]; then
+    echo "  2. 查看右从臂日志（PID $follower_pid，退出本窗口将停止从臂）"
+  else
+    echo '  2. 启动右从臂并使能 / 查看日志（遥操作和抓取共用，先确认空载）'
+  fi
+  echo '  3. 遥操作'
+  echo '  4. FoundationPose 相机预览'
+  echo '  5. 录制（夹爪原始数据 / NEXT 动作示范）'
+  echo '  6. NEXT 右从臂外力矩估计（检查、训练、推理）'
+  echo '  7. TopCam 相机标定（RGB 内参 / 右臂笔尖手眼标定 · A4）'
+  echo '  8. TopCam 蒸馏 Student · 右臂抓取（100 Hz MIT + FoundationPose 跟踪预测）'
   echo '  q. 退出'
 }
 
@@ -117,16 +112,15 @@ topcam_menu() {
     student) echo '  当前 5 × 9 cm' ;;
   esac
   echo '  c 居中 20 × 30 cm（默认） / s 原版 5 × 9 cm / w 实验版 30 × 30 cm'
-  if [[ "$follower_driver" == ./teleop ]]; then
-    echo '  本窗口运行着旧版从臂。请返回 2 → 1 查看日志，空载后按 Ctrl+C 停止。'
-  elif [[ -n "$follower_pid" ]]; then
-    echo "  本窗口 TopCam 从臂进程 PID $follower_pid，退出 tui 将停止该进程。"
+  if [[ -n "$follower_pid" ]]; then
+    echo "  本窗口右从臂 PID $follower_pid，真机部署前先停止右主臂。"
+  else
+    echo '  若未启动右从臂，请在主菜单选 2。真机部署前先停止右主臂。'
   fi
-  echo '  1. 启动 TopCam 右从臂并使能 / 查看日志（先停旧主从臂、确认空载，b 返回）'
-  echo '  2. 只读检查（MIT 参数、驱动接口、回位路径）'
-  echo '  3. 只读预览（黑块跟踪与策略推理，Q 关闭窗口）'
-  echo '  4. 真机部署（M 回位 → RUN → READY 后 N 走 10 步 / G 连续，S 保持，R 原地松爪回位，Q 退出）'
-  echo '  5. 离线自检（无需相机或机械臂）'
+  echo '  1. 只读检查（MIT 参数、驱动接口、回位路径）'
+  echo '  2. 只读预览（黑块跟踪与策略推理，Q 关闭窗口）'
+  echo '  3. 真机部署（M 回位 → RUN → READY 后 N 走 10 步 / G 连续，S 保持，R 原地松爪回位，Q 退出）'
+  echo '  4. 离线自检（无需相机或机械臂）'
   echo '  b. 返回主菜单'
 }
 
@@ -140,14 +134,13 @@ topcam_session() {
       c|C) policy=centered; candidate="$topcam_centered_dir"; continue ;;
       s|S) policy=student; candidate="$topcam_dir"; continue ;;
       w|W) policy=wide; candidate="$topcam_wide_dir"; continue ;;
-      1) show_follower "$topcam_dir/dual_arm_teleop/teleop" || true; continue ;;
-      2) mode=check ;;
-      3) mode=preview ;;
-      4) mode=deploy ;;
-      5) mode=offline ;;
+      1) mode=check ;;
+      2) mode=preview ;;
+      3) mode=deploy ;;
+      4) mode=offline ;;
       b|B) return 0 ;;
       q|Q) exit 0 ;;
-      *) echo '请输入 1 至 5、c、s、w 或 b。'; continue ;;
+      *) echo '请输入 1 至 4、c、s、w 或 b。'; continue ;;
     esac
     if [[ ! -x "$candidate/scripts/student_right" || ! -f "$candidate/topcam.sha256" ]]; then
       echo "未找到完整的 TopCam 部署目录 $candidate" >&2
@@ -155,9 +148,7 @@ topcam_session() {
     fi
     # Keep the TUI-owned follower running while the foreground command exits.
     status=0
-    trap ':' INT
-    "$candidate/scripts/student_right" topcam "$mode" "$policy" || status=$?
-    trap - INT
+    foreground "$candidate/scripts/student_right" topcam "$mode" "$policy" || status=$?
     if (( status != 0 && status != 130 )); then
       echo "TopCam 操作未完成（$status），请检查上方提示。" >&2
     fi
@@ -165,7 +156,18 @@ topcam_session() {
 }
 
 teleop_menu() {
-  printf '\nteleop\n  1. right follower\n  2. right leader\n  b. 返回\n'
+  printf '\n遥操作\n'
+  echo '  1. 启动右主臂（确认右从臂已就绪，抓取策略已退出）'
+  echo '  b. 返回主菜单'
+}
+
+# Ctrl+C in a foreground tool must not take down the shared follower.
+foreground() {
+  local status=0
+  trap ':' INT
+  "$@" || status=$?
+  trap - INT
+  return "$status"
 }
 
 record_right_gripper() (
@@ -188,8 +190,8 @@ record_session() {
     record_menu
     read -rp '录制 > ' choice || exit 0
     case "$choice" in
-      1) record_right_gripper || continue ;;
-      2) ../scripts/nero_next record || continue ;;
+      1) foreground record_right_gripper || continue ;;
+      2) foreground ../scripts/nero_next record || continue ;;
       b|B) return 0 ;;
       q|Q) exit 0 ;;
       *) echo '请输入 1、2 或 b。' ;;
@@ -200,9 +202,7 @@ record_session() {
 calibrate_topcam() {
   # Keep the menu alive while the foreground server handles the terminal's SIGINT.
   local status=0
-  trap ':' INT
-  ../scripts/topcam_calibration || status=$?
-  trap - INT
+  foreground ../scripts/topcam_calibration || status=$?
   case "$status" in
     0|130) echo 'TopCam 标定已停止。' ;;
     *) echo "TopCam 标定启动失败或异常退出（$status），请检查上方提示。" >&2 ;;
@@ -222,26 +222,25 @@ while true; do
   read -rp '选择 > ' choice || exit 0
   case "$choice" in
     1) ./teleop right activate || continue ;;
-    2)
+    2) show_follower || continue ;;
+    3)
       while true; do
         check_follower
         teleop_menu
         read -rp '选择 > ' choice || exit 0
         case "$choice" in
-          1) if show_follower; then break; fi; continue ;;
-          2) role=leader ;;
+          1) foreground ./teleop right leader --require-up || continue ;;
           b|B) break ;;
           q|Q) exit 0 ;;
-          *) echo '请输入 1、2 或 b。'; continue ;;
+          *) echo '请输入 1 或 b。' ;;
         esac
-        ./teleop right "$role" --require-up || continue
       done ;;
-    3) ../.foundationpose/preview || continue ;;
-    4) record_session ;;
-    5) ../scripts/nero_next || continue ;;
-    6) calibrate_topcam ;;
-    7) topcam_session ;;
+    4) foreground ../.foundationpose/preview || continue ;;
+    5) record_session ;;
+    6) foreground ../scripts/nero_next || continue ;;
+    7) calibrate_topcam ;;
+    8) topcam_session ;;
     q|Q) exit 0 ;;
-    *) echo '请输入 1 至 7 或 q。' ;;
+    *) echo '请输入 1 至 8 或 q。' ;;
   esac
 done

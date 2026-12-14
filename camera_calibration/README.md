@@ -12,7 +12,7 @@ the rotation and translation between those cameras.
 
 ## TopCam on Legion · RealSense D435i
 
-On Legion, run `tui` (or `./tui` from the parent repository) and select **6**.
+On Legion, run `tui` (or `./tui` from the parent repository) and select **7**.
 The menu runs this project's RGB dashboard in the foreground with its own
 `envs/topcam` environment. A local graphical session opens the page automatically.
 Over SSH, forward port 8765 and open http://127.0.0.1:8765 in your browser.
