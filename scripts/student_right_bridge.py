@@ -255,14 +255,14 @@ def connect_sender(node, interface, *, expected_mux=None, confirm_first=False, h
     check_route(startup=True)
     if timed_policy:
         if not policy:
-            raise ValueError("50 Hz 策略探针需要 Student 指令路由")
+            raise ValueError("定时策略探针需要 Student 指令路由")
         receipt.token = TIMED_PROBE_PREFIX + uuid4().hex
         probe = JointState()
         probe.header.stamp = node.get_clock().now().to_msg()
         try:
             receipt.send(pub, probe, .25, keep=True)
         except ValueError as exc:
-            raise ValueError("未收到50 Hz 策略能力回执，请从 teleop 重启已更新的 right follower") from exc
+            raise ValueError("未收到定时策略能力回执，请从 teleop 重启已更新的 right follower") from exc
 
     def publish(target, observed_at, state, *, recovery_origin=None, wrist_home=False, mode=None):
         nonlocal receipt
@@ -270,7 +270,7 @@ def connect_sender(node, interface, *, expected_mux=None, confirm_first=False, h
         timed = direct_mit or mode in ("timed_js", "timed_mit")
         if timed:
             if not timed_policy:
-                raise ValueError("50 Hz 策略需要已验证能力的 RUN 指令桥")
+                raise ValueError("定时策略需要已验证能力的 RUN 指令桥")
             mode = "js" if mode == "timed_js" else "mit"
         if wrist_home and (not homing or recovery_origin is not None):
             raise ValueError("仅起姿的 J6 对齐和保持阶段允许使用腕部跟踪范围")

@@ -15,8 +15,16 @@ from .student_guard import StudentGuard
 PROFILE = "mit_sysid_121443_v5"
 CHECKPOINT = Path(__file__).resolve().parents[2]/"outputs/pose_student"/PROFILE/"student.pt"
 FIT_SHA256 = "2efb0df2d593e1a4ae0e3a2dcd153e73159525c68af366ec91c1a5223385d0f3"
-MAX_STEPS = 450
+DEFAULT_HZ = 50
+TRIAL_SECONDS = 9
+MAX_STEPS = TRIAL_SECONDS*DEFAULT_HZ
 FEATURES = 12
+
+
+def checked_hz(hz):
+    if hz not in (DEFAULT_HZ, 100):
+        raise ValueError("MIT Student supports 50 or 100 Hz")
+    return int(hz)
 
 
 def digest(path):
@@ -33,6 +41,7 @@ def load(path=CHECKPOINT):
             PROFILE, FIT_SHA256, digest(D435_CUBE), digest(URDF)):
         raise ValueError("MIT Student 权重与辨识、场景或 URDF 版本不符")
     actor = network()
+    actor.control_hz = checked_hz(saved.get("control_hz", DEFAULT_HZ))
     actor.load_state_dict(saved["actor"])
     if not all(torch.isfinite(p).all() for p in actor.parameters()):
         raise ValueError("MIT Student 权重无效")
@@ -47,7 +56,7 @@ class Progress:
     min_height: float
 
 
-def observation(progress, pose, tip, axes, width, surface, j6):
+def observation(progress, pose, tip, axes, width, surface, j6, control_hz=DEFAULT_HZ):
     """Feedback and history for a single continuous five-output policy."""
     if progress is None:
         rotation = np.empty(9)
@@ -60,7 +69,8 @@ def observation(progress, pose, tip, axes, width, surface, j6):
     yaw = (yaw + np.pi/4) % (np.pi/2) - np.pi/4
     z = tip[2]-surface
     minimum = min(p.min_height, z)
-    features = np.r_[(p.xy-tip[:2])/.03, (z-.02)/.06, (tip-p.previous)/.005, yaw/.3,
+    # Preserve the original velocity feature (5 mm per 20 ms = 0.25 m/s).
+    features = np.r_[(p.xy-tip[:2])/.03, (z-.02)/.06, (tip-p.previous)/(.25/control_hz), yaw/.3,
                      (width-.04)/.02, (minimum-.02)/.025, j6, (p.xy+.27)/.05]
     return features.astype(np.float32), Progress(p.xy, p.yaw, tip, minimum)
 
@@ -136,7 +146,13 @@ class MitStudent(StudentGuard):
 
     def __init__(self, actor, env=None):
         self.actor = actor
+        self.control_hz = checked_hz(getattr(actor, 'control_hz', getattr(env, 'control_hz', DEFAULT_HZ)))
+        if env is not None and env.control_hz != self.control_hz:
+            raise ValueError("MIT 策略与仿真控制频率不一致")
+        self.period = 1./self.control_hz
+        self.max_steps = TRIAL_SECONDS*self.control_hz
         self.env = env if env is not None else VerticalLift20Env(scene=D435_CUBE)
+        self.env.control_hz = self.control_hz
         self.progress = None
 
     def predict(self, state, pose, *, previous_opening=None):
@@ -152,7 +168,8 @@ class MitStudent(StudentGuard):
         mujoco.mj_forward(env.model, ref)
         tip = ref.site_xpos[env.tip].copy()
         axes = ref.site_xmat[env.tip].reshape(3, 3)
-        self.features, self.pending = observation(self.progress, pose, tip, axes, width, env.surface, q[5])
+        self.features, self.pending = observation(self.progress, pose, tip, axes, width, env.surface, q[5],
+                                                  self.control_hz)
         with torch.no_grad():
             motion = self.actor(torch.from_numpy(self.features)).numpy()
         if motion.shape != (5,) or not np.isfinite(motion).all():

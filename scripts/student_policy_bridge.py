@@ -57,7 +57,7 @@ class PolicyJS:
             time.sleep(.003)
         raise ValueError("CAN 未确认 JS 模式" if js else "CAN 未确认 MIT 保持")
 
-    def enter(self, profile=None):
+    def enter(self, profile=None, control_hz=50):
         if self.active:
             raise ValueError("Student 已接入")
         state = self.read()
@@ -68,6 +68,9 @@ class PolicyJS:
             raise ValueError("未知 Student 控制配置")
         self.timed = profile is not None
         self.mit = profile == "mit_sysid_121443_v5"
+        if control_hz != 50 and not (self.mit and control_hz == 100):
+            raise ValueError("策略控制频率不匹配")
+        self.jaw_step = .16/control_hz
         self.mode = "direct_mit" if self.mit else ("timed_js" if self.timed else "js")
         seed = [*state.q, state.width]
         if self.timed and self.paused_target is not None:
@@ -82,7 +85,7 @@ class PolicyJS:
         self.last_command = (seed, sent_at)
         entered = self.wait_mode(not self.mit, sent_at)
         self.record("mit_started" if self.mit else "js_confirmed",
-                    profile=profile, feedback=asdict(entered))
+                    profile=profile, control_hz=control_hz, feedback=asdict(entered))
         return seed if self.timed else [*entered.q, entered.width]
 
     def confirmed(self, state):
@@ -146,8 +149,8 @@ class PolicyJS:
         except ValueError as exc:
             self.record("target_rejected", reason=str(exc), feedback=asdict(state), **request)
             raise
-        if self.timed and abs(target[7]-self.last_command[0][7]) > .00320001:
-            raise ValueError("夹爪目标超过训练单周期的 3.2 mm")
+        if self.timed and abs(target[7]-self.last_command[0][7]) > self.jaw_step+1e-8:
+            raise ValueError(f"夹爪目标超过训练单周期的 {1000*self.jaw_step:.1f} mm")
         sent_at = time.monotonic()
         if self.publish(target, request["image_time"], state, mode=self.mode) is False:
             self.record("target_skipped", reason="视觉帧在发送前过期",
@@ -170,7 +173,7 @@ def policy_pipe(read, publish, source, output):
                 op = req["op"]
                 result = None
                 if op == "start":
-                    result = policy.enter(req.get("profile"))
+                    result = policy.enter(req.get("profile"), req.get("control_hz", 50))
                 elif op == "target":
                     result = policy.target(req)
                 elif op == "hold":

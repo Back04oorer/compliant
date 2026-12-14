@@ -11,16 +11,22 @@ import numpy as np
 import torch
 
 from .mit_student import (D435_CUBE, FEATURES, FIT_SHA256, MAX_STEPS, PROFILE, URDF, MitStudent,
-                          digest, load, network)
+                          DEFAULT_HZ, TRIAL_SECONDS, checked_hz, digest, load, network)
 from .deadline_env import SteadyCubeEnv
 from .run_record import record_run, write_json, write_status
-from .student_trial import PERIOD, mit_waypoint
+from .student_trial import mit_waypoint
 from .timed_eval import timings
 
 
 class Plant(SteadyCubeEnv):
     gravity_compensated = True
     episode_steps = MAX_STEPS
+
+    def __init__(self, control_hz=DEFAULT_HZ):
+        self.control_hz = checked_hz(control_hz)
+        self.episode_steps = TRIAL_SECONDS*self.control_hz
+        super().__init__()
+        self.metadata = dict(self.metadata, render_fps=self.control_hz)
 
     def reset(self, *, seed=None, options=None):
         self.samples = []
@@ -63,7 +69,7 @@ class Plant(SteadyCubeEnv):
     def step(self, action):
         # Timing diagnostics only. Never require an opening or a particular order.
         if self.close_s is None and self.target[7] < self.width-.002:
-            self.close_s = self.steps*PERIOD
+            self.close_s = self.steps*self.period
         obs, reward, term, trunc, info = super().step(action)
         if self.finish_s is not None:
             self.done = term = True
@@ -146,10 +152,10 @@ class StressPlant(Plant):
         super()._arm_control(target)
 
 
-def initialize(gripper, parameters, plant=Plant):
+def initialize(gripper, parameters, plant=Plant, control_hz=DEFAULT_HZ):
     global env, actors
     plant.gripper_config = gripper
-    env = plant()
+    env = plant(control_hz=control_hz)
     env.apply_arm_fit(parameters)
     actors = {None: teacher}
 
@@ -179,13 +185,13 @@ def simulate(job):
             anchor = pose.copy()
         try:
             action, desired, _ = controller.predict(state, pose)
-            target = mit_waypoint(desired, env.target, state, PERIOD)
+            target = mit_waypoint(desired, env.target, state, env.period)
             if not collect:
                 controller.check_segment(state, pose, target, None, anchor)
             arm_error = float(max(abs(target[:7]-state.q)))
             width_error = float(abs(target[7]-state.width))
             if (width_error > .008 or not 0 <= target[7] <= .100
-                    or abs(target[7]-env.target[7]) > .00320001):
+                    or abs(target[7]-env.target[7]) > .16*env.period+1e-8):
                 raise ValueError("Bridge limits")
         except ValueError as error:
             blocked = str(error)
@@ -210,7 +216,7 @@ def simulate(job):
         values = np.stack(frames)
         np.savez_compressed(trace, qpos=values[:, :env.model.nq], qd=values[:, -27:-20],
                             pose=values[:, -20:-13], action=values[:, -13:-8], target=values[:, -8:],
-                            dt=PERIOD)
+                            dt=env.period)
     return row, np.asarray(samples, dtype=np.float32).reshape(-1, FEATURES)
 
 
@@ -292,8 +298,9 @@ def main():
     torch.set_num_threads(1)
     args.output.mkdir(parents=True, exist_ok=True)
     gripper = args.source/'student_right_gripper.json'
+    hz = DEFAULT_HZ if args.task == 'train' else load(args.output/'student.pt').control_hz
     with ProcessPoolExecutor(args.workers, initializer=initialize, mp_context=mp.get_context('fork'),
-                             initargs=(gripper, params, StressPlant if args.task == 'stress' else Plant)) as pool:
+                             initargs=(gripper, params, StressPlant if args.task == 'stress' else Plant, hz)) as pool:
         if args.task == 'train':
             cfg = dict(seed=121443, epochs=60, rollouts=[[210000, 144], [211000, 96]],
                        validation=[212000, 32], fit_sha256=FIT_SHA256, gripper=digest(gripper),

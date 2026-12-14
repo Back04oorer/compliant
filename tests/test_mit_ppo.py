@@ -43,8 +43,9 @@ def test_ppo_export_matches_sampler_and_mit_runtime(ppo, tmp_path):
     from sim.piper_fast_grasp.mit_student import load
     actor = ppo.network()
     path = tmp_path/'student.pt'
-    ppo.save(path, ppo.export(actor, 17))
+    ppo.save(path, ppo.export(actor, 17, 100))
     policy = load(path)
+    assert policy.control_hz == 100
     inputs = torch.randn(10, ppo.FEATURES)
     sampler = ppo.Gaussian([p.detach().numpy() for p in actor.parameters()],
                            np.zeros((10, 5), dtype=np.float32))
@@ -53,7 +54,9 @@ def test_ppo_export_matches_sampler_and_mit_runtime(ppo, tmp_path):
     torch.testing.assert_close(ppo.ppo_actor(path)(inputs), actor(inputs))
     legacy = ppo.export(actor, 17)
     legacy.pop('algorithm')
+    legacy.pop('control_hz')
     ppo.save(path, legacy)
+    assert load(path).control_hz == 50
     with pytest.raises(ValueError, match='PPO checkpoint'):
         ppo.ppo_actor(path)
 
@@ -82,12 +85,33 @@ def test_ppo_uses_only_own_exploration(ppo, tmp_path, monkeypatch):
     assert actor[-1].weight.abs().max() > 0
 
 
-@pytest.mark.skipif('MIT_PPO_STEP' not in os.environ, reason='optional native sampling library')
-def test_native_physics_matches_plant(ppo, tmp_path, monkeypatch):
+@pytest.mark.parametrize('hz', [50, 100])
+def test_control_clock_and_camera(ppo, tmp_path, monkeypatch, hz):
     gripper = tmp_path/'gripper.json'
     gripper.write_text('{"simulated_amplitude": 10}')
     monkeypatch.setattr(ppo.Plant, 'gripper_config', gripper)
-    python, native = ppo.Plant(), ppo.Sampler(Path(os.environ['MIT_PPO_STEP']))
+    plant = ppo.Plant(hz)
+    plant.reset(seed=271)
+    assert plant.episode_steps == 9*hz
+    assert plant.metadata['render_fps'] == hz
+    assert sum(plant.new_camera_frame(i) for i in range(hz)) == 30
+    start = plant.data.time
+    plant.step(np.zeros(5))
+    assert plant.data.time-start == pytest.approx(1./hz)
+    assert len(plant.samples) == 1000//hz
+    actor = ppo.network()
+    actor.control_hz = 150-hz
+    with pytest.raises(ValueError, match='频率'):
+        ppo.MitStudent(actor, plant)
+
+
+@pytest.mark.skipif('MIT_PPO_STEP' not in os.environ, reason='optional native sampling library')
+@pytest.mark.parametrize('hz', [50, 100])
+def test_native_physics_matches_plant(ppo, tmp_path, monkeypatch, hz):
+    gripper = tmp_path/'gripper.json'
+    gripper.write_text('{"simulated_amplitude": 10}')
+    monkeypatch.setattr(ppo.Plant, 'gripper_config', gripper)
+    python, native = ppo.Plant(hz), ppo.Sampler(Path(os.environ['MIT_PPO_STEP']), hz)
     for e in (python, native):
         e.reset(seed=271)
     rng = np.random.default_rng(33)

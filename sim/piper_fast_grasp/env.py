@@ -18,6 +18,12 @@ HOLD = .25
 
 
 class FastGraspEnv(gym.Env):
+    control_hz = 50
+
+    @property
+    def period(self):
+        return 1. / self.control_hz
+
     hold_seconds = HOLD
     episode_steps = 200
     lift_target = LIFT
@@ -242,7 +248,7 @@ class FastGraspEnv(gym.Env):
         h = m.opt.timestep
         peak, excess, lift = 0., 0., 0.
         success = False
-        for _ in range(round(DT/h)):
+        for _ in range(round(self.period/h)):
             self._arm_control(self.reference.qpos[self.qa])
             self.jaw_target += np.clip(jaw_goal-self.jaw_target, -.08*h, .08*h)
             d.ctrl[self.jaws] = [self.jaw_target, -self.jaw_target]
@@ -288,7 +294,7 @@ class FastGraspEnv(gym.Env):
         lost = bool(box[2] < self.surface-.04 or np.any(box[:2] <= self.xy_min) or np.any(box[:2] >= self.xy_max))
         near, high = min(self.best_distance, self._alignment_error()), max(self.best_lift, lift)
         reward = ((self.best_distance-near)/self.start_distance + 2*(high-self.best_lift)/self.lift_target
-                  - .3*DT - .12*excess + 10*success - 3*lost)
+                  - .3*self.period - .12*excess + 10*success - 3*lost)
         self.best_distance, self.best_lift = near, high
         terminated = success or lost
         truncated = self.steps >= self.episode_steps and not terminated

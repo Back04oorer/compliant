@@ -12,9 +12,12 @@ from unittest.mock import patch
 import numpy as np
 
 
-def check_inference(data, clock):
+def check_inference(data, clock, checkpoint=None):
     from sim.piper_fast_grasp import mit_student, student_trial
-    ctrl = mit_student.MitStudent(mit_student.load())
+    ctrl = mit_student.MitStudent(mit_student.load(checkpoint or mit_student.CHECKPOINT))
+    if not np.isclose(float(data['dt']), ctrl.period):
+        raise ValueError("轨迹与权重控制周期不一致")
+    hz = ctrl.control_hz
     area = SimpleNamespace(center=np.r_[ctrl.env.layout_center, .020], half_span=np.array([.025, .045]))
     state = SimpleNamespace(ready=True, js_ready=False, effort=0.)
     sent = []
@@ -40,9 +43,9 @@ def check_inference(data, clock):
             if index == 0:
                 state.stamp = clock.now
                 trial.start('run', state, pose, clock.now)
-            clock.now += .020
+            clock.now += ctrl.period
             state.stamp = clock.now
-            if index == 0 or index*30//50 != (index-1)*30//50:
+            if index == 0 or index*30//hz != (index-1)*30//hz:
                 image_time = clock.now
             trial.tick(state, pose, image_time)
             if trial.mode == 'done':
@@ -88,8 +91,8 @@ def check_bridge(data, clock):
             state.width = float(np.clip(qpos[-2]-qpos[-1], 0., .1))
             state.qd = data['qd'][index].tolist()
             if index == 0:
-                policy.enter('mit_sysid_121443_v5')
-            clock.now += .020
+                policy.enter('mit_sysid_121443_v5', control_hz=round(1/float(data['dt'])))
+            clock.now += float(data['dt'])
             state.stamp = clock.now
             policy.target(dict(target=target, image_time=clock.now))
         with redirect_stderr(StringIO()):
@@ -102,17 +105,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('side', choices=['bridge', 'inference'])
     parser.add_argument('traces', nargs='+', type=Path)
+    parser.add_argument('--checkpoint', type=Path, help='离线推理使用的 MIT 权重')
     args = parser.parse_args()
-    check = check_bridge if args.side == 'bridge' else check_inference
+    if args.checkpoint and args.side != 'inference':
+        parser.error('--checkpoint 仅用于 inference')
     for path in args.traces:
         clock = SimpleNamespace(now=10.)
         clock.monotonic = lambda: clock.now
         with np.load(path) as saved:
             data = dict(saved)
+        if float(data['dt']) not in (.01, .02):
+            raise ValueError("轨迹需要 50 或 100 Hz")
         try:
-            row = check(data, clock)
+            row = (check_bridge(data, clock) if args.side == 'bridge'
+                   else check_inference(data, clock, args.checkpoint))
         except ValueError as error:
-            row = dict(blocked=str(error), step=round((clock.now-10.)/.02))
+            row = dict(blocked=str(error), step=round((clock.now-10.)/float(data['dt'])))
         print(json.dumps(dict(trace=path.name, **row), ensure_ascii=False), flush=True)
 
 

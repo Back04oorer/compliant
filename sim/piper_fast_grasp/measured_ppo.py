@@ -32,13 +32,16 @@ class MeasuredCubeEnv(VerticalLift20Env):
 
     def _observe(self):
         obs = super()._observe()
-        if self.steps == 0 or self.steps*30//50 != (self.steps-1)*30//50:
+        if self.new_camera_frame(self.steps):
             self.seen = obs[:7].copy()
         obs[:7] = self.seen
         half_width = (obs[21]-obs[22])/2
         force = min(self.force_scale, max(abs(obs[23:])))
         obs[21:] = [half_width, -half_width, -force, force]
         return obs
+
+    def new_camera_frame(self, step):
+        return step == 0 or step*30//self.control_hz != (step-1)*30//self.control_hz
 
     def _action_goal(self, action):
         d = self.data

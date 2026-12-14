@@ -78,6 +78,7 @@ class StudentTrial:
         self.hold_stamp = self.last_pose_stamp = None
         self.timed = getattr(ctrl, "timed", False)
         self.mit = getattr(ctrl, "mit", False)
+        self.period = ctrl.period if self.mit else PERIOD
         self.motion = "MIT" if self.mit else "JS"
         self.still_samples = deque()
         self.last_feedback = None
@@ -104,7 +105,10 @@ class StudentTrial:
         _, target, tips, _ = prediction
         self.ctrl.check(state, pose, target, tips, self.area, self.anchor)
         self.check_age(state, stamp)
-        confirmed = self.rpc("start", profile=self.ctrl.profile) if self.timed else self.rpc("start")
+        options = dict(profile=self.ctrl.profile) if self.timed else {}
+        if self.mit:
+            options["control_hz"] = self.ctrl.control_hz
+        confirmed = self.rpc("start", **options)
         self.ref = np.asarray(confirmed, dtype=float)
         self.start_q = self.ref[:7].copy()
         self.start_travel = 0.
@@ -253,7 +257,7 @@ class StudentTrial:
                 self.steps += 1
         else:
             action, desired, _, inputs = self.frozen
-        dt = min(now-self.last, PERIOD)
+        dt = min(now-self.last, self.period)
         if dt <= 0:
             return
         if self.mit:

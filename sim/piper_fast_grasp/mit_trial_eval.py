@@ -11,7 +11,7 @@ import numpy as np
 import torch
 
 from . import student_trial
-from .mit_student import FIT_SHA256, MAX_STEPS, PROFILE, MitStudent, digest, load
+from .mit_student import FIT_SHA256, PROFILE, MitStudent, digest, load
 from .run_record import write_json
 from .timed_eval import timings
 from .train_mit_student import Plant, StressPlant, cases
@@ -21,9 +21,9 @@ def initialize(gripper, fit, checkpoint, stress):
     global plant, controller
     kind = StressPlant if stress else Plant
     kind.gripper_config = gripper
-    plant = kind()
-    plant.apply_arm_fit(fit)
     controller = MitStudent(load(checkpoint))
+    plant = kind(control_hz=controller.control_hz)
+    plant.apply_arm_fit(fit)
 
 
 def run(case):
@@ -43,12 +43,13 @@ def run(case):
     def rpc(op, **kw):
         if op == 'start':
             assert kw['profile'] == PROFILE
+            assert kw.get('control_hz', 50) == p.control_hz
             return [*state.q, state.width]
         if op == 'target':
             packet.update(kw)
             target = np.array(kw['target'])
             if (abs(target[7]-state.width) > .008
-                    or abs(target[7]-p.target[7]) > .00320001 or not 0 <= target[7] <= .1):
+                    or abs(target[7]-p.target[7]) > .16*p.period+1e-8 or not 0 <= target[7] <= .1):
                 raise ValueError("Command outside bridge limits")
             p.target = target
         if op == 'hold':
@@ -57,7 +58,7 @@ def run(case):
     trial = student_trial.StudentTrial(ctrl, area, rpc)
     report = dict(seed=case['seed'], started=False, measured_s=None, success=False)
     with patch.object(student_trial, 'time', clock):
-        for i in range(MAX_STEPS+1):
+        for i in range(ctrl.max_steps+1):
             state.q = p.q
             state.width = float(np.clip(p.width, 0, .1))
             if isinstance(p, StressPlant):
@@ -71,9 +72,9 @@ def run(case):
                     state.stamp = clock.now
                     trial.start("run", state, pose, clock.now)
                     report['started'] = True
-                clock.now += student_trial.PERIOD
+                clock.now += p.period
                 state.stamp = clock.now
-                if not i or i*30//50 != (i-1)*30//50:
+                if p.new_camera_frame(i):
                     stamp = clock.now
                 trial.tick(state, pose, stamp)
             except ValueError as error:
@@ -89,9 +90,9 @@ def run(case):
             p.done = False
     if not trial.status.startswith("Measured"):
         return dict(report, error=trial.status)
-    report['measured_s'] = round(p.steps*student_trial.PERIOD, 3)
+    report['measured_s'] = round(p.steps*p.period, 3)
     # The last acknowledged eight values stay fixed after the bridge hold.
-    for _ in range(round(1/student_trial.PERIOD)):
+    for _ in range(round(1/p.period)):
         p.step(packet['action'])
         p.done = False
     metrics = timings(p)

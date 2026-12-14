@@ -1,4 +1,4 @@
-"""On-policy PPO from random weights for the identified 50 Hz MIT grasp task."""
+"""On-policy PPO for the identified 50 or 100 Hz MIT grasp task."""
 import argparse
 from concurrent.futures import ProcessPoolExecutor
 import ctypes
@@ -14,10 +14,10 @@ import numpy as np
 import torch
 from torch import nn
 
-from .mit_student import (D435_CUBE, FEATURES, FIT_SHA256, PROFILE, URDF, MitStudent,
+from .mit_student import (D435_CUBE, DEFAULT_HZ, FEATURES, FIT_SHA256, PROFILE, TRIAL_SECONDS, URDF, MitStudent,
                           digest, load, network)
 from .run_record import record_run, write_json, write_status
-from .student_trial import PERIOD, mit_waypoint
+from .student_trial import mit_waypoint
 from .train_mit_student import Plant, physical_weights
 
 # Unit conversion for the Gaussian and its loss only. No tanh or Cartesian clip.
@@ -29,14 +29,17 @@ LAMBDA = .95
 
 class Sampler(Plant):
     """Call the same MuJoCo library from C for the inner contact loop."""
-    def __init__(self, path):
-        super().__init__()
+    def __init__(self, path, control_hz=DEFAULT_HZ):
+        super().__init__(control_hz)
         lib = ctypes.CDLL(str(path.resolve()))
+        if not hasattr(lib, 'advance_ticks'):
+            raise ValueError('Rebuild the sampling library from mit_ppo_step.c for variable control rates')
         if (lib.compiled_version() != mujoco.mj_version() or self.model.opt.timestep != .001
-                or PERIOD != .020 or self.lift_target != .2):
+                or self.lift_target != .2):
             raise ValueError('Sampling library or task version mismatch')
-        self.advance = lib.advance
-        self.advance.argtypes = [ctypes.c_void_p]*4 + [ctypes.c_double]*2
+        self.ticks = round(self.period/self.model.opt.timestep)
+        self.advance = lib.advance_ticks
+        self.advance.argtypes = [ctypes.c_void_p]*4 + [ctypes.c_double]*2 + [ctypes.c_int]
         self.advance.restype = None
         self.ids = np.array([self.box, self.box_body, self.table, self.tip, *self.pads,
                              *self.pad_sites, *self.jaws], dtype=np.int32)
@@ -51,19 +54,19 @@ class Sampler(Plant):
         d, m, s = self.data, self.model, self.metrics
         self._arm_control(self.target[:7])
         self.advance(m._address, d._address, self.ids.ctypes.data, s.ctypes.data,
-                     self.target[7]/2, self.start_z)
+                     self.target[7]/2, self.start_z, self.ticks)
         if not np.isfinite(d.qpos).all() or any(w.number for w in d.warning):
             raise RuntimeError('Unstable dynamics')
         self.steps += 1
         self.jaw_target, self.grip_duration = s[0], s[1]*.001
         if s[2] and self.first_grasp_s is None:
-            self.first_grasp_s = self.steps*PERIOD
+            self.first_grasp_s = self.steps*self.period
         self.top_touch, self.table_touch, self.best_lift = bool(s[3]), bool(s[4]), s[5]
         if s[6] and self.first_height_s is None:
-            self.first_height_s = self.steps*PERIOD
+            self.first_height_s = self.steps*self.period
         self.still_duration, self.best_hold_s = s[7]*.001, s[8]*.001
         if s[9]:
-            self.finish_s = round((self.steps-1)*PERIOD+s[9]*.001, 6)
+            self.finish_s = round((self.steps-1)*self.period+s[9]*.001, 6)
         self.best_distance = min(self.best_distance, self._alignment_error())
         p = d.xpos[self.box_body]
         lost = p[2] < self.surface-.04 or np.any(p[:2] <= self.xy_min) or np.any(p[:2] >= self.xy_max)
@@ -71,10 +74,10 @@ class Sampler(Plant):
         return self._observe(), 0., self.done, False, dict(lost=lost, height_m=p[2]-self.start_z)
 
 
-def initialize(gripper, fit, library=None):
+def initialize(gripper, fit, library=None, control_hz=DEFAULT_HZ):
     global env
     Plant.gripper_config = gripper
-    env = Sampler(library) if library else Plant()
+    env = Sampler(library, control_hz) if library else Plant(control_hz)
     env.apply_arm_fit(fit)
 
 
@@ -108,9 +111,9 @@ def potential(e):
             + 5*steady - 60*max(0., lift-.22))
 
 
-def reward(before, after, elapsed, success, failed):
+def reward(before, after, elapsed, success, failed, time_scale=1.):
     # Progress plus a running cost. Finishing earlier earns a larger bonus.
-    result = after-before - .012
+    result = after-before - .012*time_scale
     if failed:
         return result-2.
     if success:
@@ -150,6 +153,7 @@ def episode(job):
     noise = rng.standard_normal((horizon, 5), dtype=np.float32)*sigma
     actor = Gaussian(weights, noise)
     e = env
+    time_scale = DEFAULT_HZ/e.control_hz
     e.reset(seed=seed, options={'layout_scale': spread})
     ctrl = MitStudent(actor, e)
     data = []
@@ -170,7 +174,7 @@ def episode(job):
             failed = True
             r = -2.
         else:
-            e.target = mit_waypoint(desired, e.target, state, PERIOD)
+            e.target = mit_waypoint(desired, e.target, state, e.period)
             if precision:
                 # A nominal target can cross the table before the arm follows it.
                 invalid = any(e.table in c.geom and e.box not in c.geom for c in e.reference.contact)
@@ -192,16 +196,18 @@ def episode(job):
             failed = (e.top_touch or e.table_touch or info['lost']
                       or info['height_m'] > .245 or e.data.site_xpos[e.tip, 2] > .33
                       or np.linalg.norm(e.data.xpos[e.box_body, :2]-e.initial_box_xy_yaw[:2]) > .045)
-            r = reward(before, after, e.finish_s or e.steps*PERIOD, e.finish_s is not None, failed)
-            r -= .004*float(actor.action[:4] @ actor.action[:4])
+            r = reward(before, after, e.finish_s or e.steps*e.period, e.finish_s is not None,
+                       failed, time_scale)
+            # Running costs integrate over seconds. Progress and terminal events are paid once.
+            r -= time_scale*.004*float(actor.action[:4] @ actor.action[:4])
             if e.grip_duration > 0:
-                r += .12*min(1., max(0., info['height_m']/.2))
+                r += time_scale*.12*min(1., max(0., info['height_m']/.2))
             if weight:
                 drift = np.linalg.norm(e.data.xpos[e.box_body, :2]-e.initial_box_xy_yaw[:2])
-                r -= weight*(.85*path_cost(tips, pose) + .08*(drift/.025)**2)
+                r -= time_scale*weight*(.85*path_cost(tips, pose) + .08*(drift/.025)**2)
                 if e.grip_duration > 0 and info['height_m'] >= .2:
                     speed = np.linalg.norm(e.data.qvel[:3])
-                    r += weight*(.18 + .28*math.exp(-speed/.03))
+                    r += time_scale*weight*(.18 + .28*math.exp(-speed/.03))
             if precision:
                 # Pay for an early stationary finish, not for staying in the air
                 # to collect more running rewards. No reference actions.
@@ -210,8 +216,8 @@ def episode(job):
                 if failed:
                     r -= 8.
                 if e.grip_duration > 0 and info['height_m'] >= .2:
-                    r -= .45
-                r -= .45*path_cost(tips, pose)
+                    r -= time_scale*.45
+                r -= time_scale*.45*path_cost(tips, pose)
             before, best = after, max(best, after)
         data.append((ctrl.features, actor.action, actor.mean, r))
         if e.done or failed:
@@ -224,20 +230,20 @@ def episode(job):
     return obs, actions, means, rewards, stats
 
 
-def advantages(rewards, values, ends):
+def advantages(rewards, values, ends, gamma=GAMMA, gae_lambda=LAMBDA):
     """GAE for concatenated, complete finite-horizon episodes (including failures)."""
     result = np.empty_like(values)
     tail = following = 0.
     for i in reversed(range(len(rewards))):
         if ends[i]:
             following = tail = 0.
-        tail = rewards[i]+GAMMA*following-values[i]+GAMMA*LAMBDA*tail
+        tail = rewards[i]+gamma*following-values[i]+gamma*gae_lambda*tail
         result[i] = tail
         following = values[i]
     return result
 
 
-def update(batch, actor, critic, sigma, optimizer, value_optimizer, epochs):
+def update(batch, actor, critic, sigma, optimizer, value_optimizer, epochs, gamma=GAMMA, gae_lambda=LAMBDA):
     obs, actions, means, rewards, stats = zip(*batch)
     x, a, mu, r = (np.concatenate(b).astype(np.float32) for b in (obs, actions, means, rewards))
     ends = np.zeros(len(r), dtype=bool)
@@ -245,7 +251,7 @@ def update(batch, actor, critic, sigma, optimizer, value_optimizer, epochs):
     x, a, mu, std = map(torch.from_numpy, (x, a, mu, sigma))
     with torch.no_grad():
         v = critic(x).squeeze(-1)
-        adv = torch.from_numpy(advantages(r, v.numpy(), ends))
+        adv = torch.from_numpy(advantages(r, v.numpy(), ends, gamma, gae_lambda))
         returns = adv + v
         adv = (adv-adv.mean())/(adv.std()+1e-8)
         old = ((a-mu)/std).square().sum(-1)
@@ -276,9 +282,10 @@ def save(path, payload):
     tmp.replace(path)
 
 
-def export(actor, steps):
+def export(actor, steps, control_hz=DEFAULT_HZ):
     return dict(profile=PROFILE, fit_sha256=FIT_SHA256, scene=digest(D435_CUBE), urdf=digest(URDF),
-                algorithm='PPO', steps=steps, actor=physical_weights(actor, torch.tensor(UNITS)))
+                algorithm='PPO', steps=steps, control_hz=control_hz,
+                actor=physical_weights(actor, torch.tensor(UNITS)))
 
 
 def ppo_actor(path):
@@ -307,7 +314,7 @@ def train(pool, cfg, out):
     vopt = torch.optim.Adam(critic.parameters(), lr=.002)
     steps = iteration = 0
     best = None
-    save(out/'initial.pt', export(actor, 0))
+    save(out/'initial.pt', export(actor, 0, cfg['control_hz']))
     start = monotonic()
     while steps < cfg['steps']:
         fraction = steps/cfg['steps']
@@ -322,7 +329,8 @@ def train(pool, cfg, out):
         jobs = [(cfg['seed']*100000 + iteration*cfg['episodes']+i, weights, sigma,
                  cfg['horizon'], spread, weight, precision) for i in range(cfg['episodes'])]
         batch = list(pool.map(episode, jobs))
-        count, kl, stats = update(batch, actor, critic, sigma, opt, vopt, cfg['epochs'])
+        count, kl, stats = update(batch, actor, critic, sigma, opt, vopt, cfg['epochs'],
+                                  cfg['gamma'], cfg['gae_lambda'])
         steps += count
         iteration += 1
         names = ('reward', 'score', 'distance_mm', 'grasp', 'lift_mm', 'height', 'success',
@@ -347,11 +355,12 @@ def train(pool, cfg, out):
                 f.write(json.dumps(val)+'\n')
             if best is None or selection > best:
                 best = selection
-                save(out/'student.pt', export(actor, steps))
+                save(out/'student.pt', export(actor, steps, cfg['control_hz']))
                 write_json(out/'selection.json', val)
             save(out/'latest.pt', dict(actor=actor.state_dict(), critic=critic.state_dict(),
                                        optimizer=opt.state_dict(), value_optimizer=vopt.state_dict(),
-                                       steps=steps, iteration=iteration, rng=torch.get_rng_state()))
+                                       steps=steps, iteration=iteration, control_hz=cfg['control_hz'],
+                                       rng=torch.get_rng_state()))
     write_status(out, 'trained', steps, iteration=iteration, sha256=digest(out/'student.pt'))
 
 
@@ -364,7 +373,8 @@ def main():
     parser.add_argument('--gripper', type=Path, default=Path('outputs/mit_sysid/grasp_open_first_121443/legion/student_right_gripper.json'))
     parser.add_argument('--workers', type=int, default=12)
     parser.add_argument('--episodes', type=int, default=24)
-    parser.add_argument('--horizon', type=int, default=144)
+    parser.add_argument('--control-hz', type=int, choices=(50, 100), default=DEFAULT_HZ)
+    parser.add_argument('--horizon', type=int, help='Steps per episode, defaults to 2.88 seconds')
     parser.add_argument('--epochs', type=int, default=5)
     parser.add_argument('--lr', type=float, default=.00055)
     parser.add_argument('--seed', type=int, default=121445)
@@ -372,25 +382,29 @@ def main():
     parser.add_argument('--validation', type=int, default=12)
     parser.add_argument('--steps', type=int, default=2400000)
     args = parser.parse_args()
+    if args.horizon is None:
+        args.horizon = round(2.88*args.control_hz)
     if min(args.workers, args.steps, args.epochs, args.eval_every, args.validation) < 1:
         parser.error('Training and validation counts must be positive')
-    if args.seed < 0 or not 0 < args.lr < 1 or args.episodes < 2 or not 1 <= args.horizon <= Plant.episode_steps:
+    if args.seed < 0 or not 0 < args.lr < 1 or args.episodes < 2 or not 1 <= args.horizon <= TRIAL_SECONDS*args.control_hz:
         parser.error('Check seed, learning rate, batch size and episode horizon')
     if digest(args.fit) != FIT_SHA256:
         parser.error('Incompatible dynamics')
     torch.set_num_threads(1)
     cfg = dict(vars(args), algorithm='PPO', initialization='PPO' if args.refine_ppo else 'random',
-               parent_sha256=digest(args.refine_ppo) if args.refine_ppo else None, gamma=GAMMA, gae_lambda=LAMBDA,
+               parent_sha256=digest(args.refine_ppo) if args.refine_ppo else None,
+               gamma=GAMMA**(DEFAULT_HZ/args.control_hz), gae_lambda=LAMBDA**(DEFAULT_HZ/args.control_hz),
                profile=PROFILE, fit_sha256=FIT_SHA256, gripper_sha256=digest(args.gripper),
                units=UNITS, exploration=NOISE, mujoco=mujoco.__version__, torch=str(torch.__version__),
-               control_hz=50, lift_m=.2, hold_s=1., target_s=2., code=digest(Path(__file__)),
+               lift_m=.2, hold_s=1., target_s=2., code=digest(Path(__file__)),
                library_sha256=digest(args.library) if args.library else None)
     cfg = {k: str(v) if isinstance(v, Path) else v for k, v in cfg.items()}
     args.output.mkdir(parents=True, exist_ok=True)
     with record_run(args.output, cfg, args.refine_ppo):
         write_json(args.output/'config.json', cfg)
         with ProcessPoolExecutor(args.workers, initializer=initialize, mp_context=mp.get_context('fork'),
-                                 initargs=(args.gripper, json.loads(args.fit.read_text())['parameters'], args.library)) as pool:
+                                 initargs=(args.gripper, json.loads(args.fit.read_text())['parameters'],
+                                           args.library, args.control_hz)) as pool:
             train(pool, cfg, args.output)
 
 

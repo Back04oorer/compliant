@@ -251,7 +251,8 @@ def run(check_mask=None, *, after_homing=False, mit=False):
     print(f"右从臂 {binding} → {interface}，D435i {serial}", flush=True)
     print(f"Student 权重 {checkpoint.relative_to(ROOT)}", flush=True)
     label = "MIT 辨识版" if mit else "JS 先张爪版"
-    print(f"自动跟踪黄框内的黑块，{label} Student 按 50 Hz 从实测关节做 IK。READY 后 N 走 {BATCH_SIZE} 步，G 连续，S 用 MIT 保持末条七轴和开度目标，Q 退出。", flush=True)
+    hz = ctrl.control_hz if mit else round(1/PERIOD)
+    print(f"自动跟踪黄框内的黑块，{label} Student 按 {hz} Hz 从实测关节做 IK。READY 后 N 走 {BATCH_SIZE} 步，G 连续，S 用 MIT 保持末条七轴和开度目标，Q 退出。", flush=True)
     pipeline, config = rs.pipeline(), rs.config()
     config.enable_device(serial)
     config.enable_stream(rs.stream.color, 640, 480, rs.format.bgr8, 30)
@@ -280,7 +281,7 @@ def run(check_mask=None, *, after_homing=False, mit=False):
         while True:
             time.sleep(max(0., deadline-time.monotonic()))
             now = time.monotonic()
-            deadline = now+PERIOD  # A late cycle must never trigger a catch-up burst.
+            deadline = now+1./hz  # A late cycle must never trigger a catch-up burst.
             key = -1 if check_mask else cv2.waitKey(1) & 255
             if ord("A") <= key <= ord("Z"):
                 key += 32

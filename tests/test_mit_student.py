@@ -83,10 +83,25 @@ def test_audit_uses_grasp_outcome_without_open_first(runtime):
         assert not complete(dict(row, **{key: value}))
 
 
-def test_mit_no_js_no_advance_without_ack(runtime, monkeypatch):
+@pytest.mark.parametrize('hz', [50, 100])
+def test_velocity_features_use_seconds(runtime, hz):
+    pose = np.array([0., 0., .02, 1., 0., 0., 0.])
+    def observe(history, x):
+        return runtime.observation(history, pose, np.array([x, 0., .09]), np.eye(3), .08, 0., 0., hz)
+    _, progress = observe(None, 0.)
+    features, _ = observe(progress, .25/hz)
+    np.testing.assert_array_equal(features[3:6], [1., 0., 0.])
+
+
+@pytest.mark.parametrize('hz', [50, 100])
+def test_mit_no_js_no_advance_without_ack(runtime, monkeypatch, hz):
     m = runtime
     import torch
-    ctrl = m.MitStudent(lambda _: torch.tensor([.0, .0, -.031, .0, .52]))
+    def actor(_):
+        return torch.tensor([.0, .0, -.031, .0, .82])
+    actor.control_hz = hz
+    ctrl = m.MitStudent(actor)
+    assert ctrl.max_steps == 9*hz
     env = ctrl.env
     clock = SimpleNamespace(now=1.)
     clock.monotonic = lambda: clock.now
@@ -100,6 +115,7 @@ def test_mit_no_js_no_advance_without_ack(runtime, monkeypatch):
     def rpc(op, **kw):
         if op == 'start':
             assert kw['profile'] == m.PROFILE
+            assert kw['control_hz'] == hz
             return [*state.q, state.width]
         if op == 'target':
             targets.append(kw)
@@ -119,6 +135,7 @@ def test_mit_no_js_no_advance_without_ack(runtime, monkeypatch):
     assert len(targets) == 1 and ctrl.progress is None
     tick(pose)
     assert ctrl.progress is not None and trial.steps == 1
+    assert trial.ref[7]-state.width == pytest.approx(.16/hz)
     np.testing.assert_array_equal(trial.ref[:7], targets[-1]['ik_target'][:7])
     state.ready, state.js_ready = False, True
     with pytest.raises(ValueError, match='MIT'):
@@ -163,6 +180,18 @@ def test_bridge_mit_only_and_hold(bridge):
     state.ready, state.js_ready = False, True
     with pytest.raises(ValueError, match='模式'):
         session.target(dict(target=target, image_time=1.))
+    assert pub.call_count == 4
+
+
+def test_bridge_100hz_jaw_step(bridge):
+    session, state, pub = bridge
+    session.hold()
+    with pytest.raises(ValueError, match='频率'):
+        session.enter('under2s_spatial_03', control_hz=100)
+    session.enter('mit_sysid_121443_v5', control_hz=100)
+    with pytest.raises(ValueError, match='1.6 mm'):
+        session.target(dict(target=[*state.q, .078], image_time=1.))
+    session.target(dict(target=[*state.q, .0776], image_time=1.))
     assert pub.call_count == 4
 
 
