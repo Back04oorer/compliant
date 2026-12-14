@@ -18,6 +18,11 @@ data/
 /.foundationpose/tools/*
 !/.foundationpose/tools/live_preview.py
 !/.foundationpose/tools/preview_env.sh
+!/.foundationpose/run
+!/.foundationpose/sources.json
+!/.foundationpose/tools/black_cube.py
+!/.foundationpose/tools/workspace_overlay.py
+!/.foundationpose/tools/build-pose-extensions.sh
 /dual_arm_teleop/build/
 /dual_arm_teleop/install/
 /dual_arm_teleop/log/
@@ -48,9 +53,3 @@ external/
 .env.*
 /config/student_right_gripper.json
 *.mcap
-# FoundationPose launchers and small source files, without the runtime.
-!/.foundationpose/run
-!/.foundationpose/sources.json
-!/.foundationpose/tools/black_cube.py
-!/.foundationpose/tools/workspace_overlay.py
-!/.foundationpose/tools/build-pose-extensions.sh

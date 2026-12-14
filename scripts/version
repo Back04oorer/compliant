@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Inspect only. --fetch refreshes the cached remote branch before comparing.
+set -eo pipefail
+cd "$(dirname "$(realpath "$0")")/.."
+if [[ ${1:-} == --fetch ]]; then
+    git fetch --quiet origin main
+    shift
+fi
+case "${1:-$(hostname)}" in
+    5090|zeno-5090-*) role=5090 ;;
+    [Ll]egion|[Ll]egion-*) role=legion ;;
+    *) echo '用法  ./scripts/version [--fetch] [5090|legion]' >&2; exit 2 ;;
+esac
+if (( $# > 1 )); then exit 2; fi
+branch=$(git branch --show-current)
+head=$(git rev-parse --short=12 HEAD)
+base=$(git describe --tags --always --match 'brian-*')
+changes=$(git status --porcelain --untracked-files=normal)
+printf '%s  %s  %s  %s\n' "$role" "${branch:-HEAD}" "$head" "$base"
+status=0
+if [[ -n "$changes" ]]; then
+    printf '存在未提交修改\n%s\n' "$changes"
+    status=1
+else
+    echo '工作区干净'
+fi
+if git rev-parse -q --verify origin/main >/dev/null; then
+    counts=$(git rev-list --left-right --count HEAD...origin/main)
+    read -r ahead behind <<< "$counts"
+    printf '相对上次获取的 origin/main  领先 %s  落后 %s\n' "$ahead" "$behind"
+    if (( ahead || behind )); then status=1; fi
+else
+    echo '尚未获取 origin/main，请加 --fetch 重试' >&2
+    status=1
+fi
+manifest="config/baselines/$role.sha256"
+sha256sum --check --quiet "$manifest" || exit 1
+echo "本机清单中的文件校验通过  $manifest"
+exit "$status"
