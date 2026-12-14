@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TopCam · RealSense 彩色内参</title>
+  <link rel="stylesheet" href="/assets/style.css">
+  <style>
+    main { max-width: 1120px; margin: auto; padding: 22px; }
+    .rgb-head, .rgb-row {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+    .rgb-head {margin-bottom:18px}
+    .rgb-head h1 {font-size:23px;margin:0}
+    .rgb-head small {color:var(--muted);font-size:13px}
+    .rgb-grid {display:grid;grid-template-columns:minmax(0,1.8fr) minmax(300px,1fr);gap:16px;align-items:start}
+    .rgb-panel {border:1px solid var(--line);border-radius:14px;background:var(--paper);padding:18px}
+    .rgb-feed {position:relative;display:grid;place-items:center;aspect-ratio:4/3;background:#162d26;color:#dfede6;border-radius:8px;overflow:hidden;margin:12px 0}
+    .rgb-feed img {position:absolute;width:100%;height:auto}
+    #guide {font-size:17px;font-weight:600;margin:8px 0}
+    .rgb-panel h2 {font-size:17px;margin:0 0 12px}
+    .rgb-panel p {line-height:1.65}
+    .rgb-panel .rgb-row + p, .rgb-panel table + p {margin-top:6px}
+    .rgb-panel p + .rgb-row {margin-top:14px}
+    #alert:empty {display:none}
+    #hold {margin-bottom:10px}
+    .rgb-panel progress {width:100%;height:12px;accent-color:var(--green)}
+    .rgb-panel button {flex:1}
+    .rgb-panel table {border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+    .rgb-panel td,.rgb-panel th {padding:7px 0;text-align:right;border-bottom:1px solid var(--line)}
+    .rgb-panel tr > :first-child {text-align:left}
+    .rgb-note {color:#50665b;font-size:13px;overflow-wrap:anywhere}
+    .rgb-stage {margin-top:14px}
+    #alert {color:#9e391b;white-space:pre-wrap}
+    @media(max-width:800px){.rgb-grid {grid-template-columns:1fr} main{padding:10px}}
+  </style>
+  <script type="module" src="/assets/realsense.js"></script>
+</head>
+<body>
+<main>
+  <header class="rgb-head">
+    <div><h1>TopCam 彩色内参标定</h1><small>RealSense D435i · <span id="serial"></span> · 640 × 480 · 30 FPS</small></div>
+    <strong>单目 RGB　/　针孔模型</strong>
+  </header>
+  <div class="rgb-grid">
+    <section class="rgb-panel">
+      <div class="rgb-row"><strong id="phase">等待连接</strong><span id="corners">内角点 — / 24</span></div>
+      <div class="rgb-feed"><span id="placeholder">点击「打开相机」预览彩色画面</span><img id="video" hidden alt="顶视彩色预览与角点"></div>
+      <div id="guide" role="status">请固定相机，准备 A4 标定板。</div>
+      <progress id="hold" max="1" value="0" aria-label="停稳进度"></progress>
+      <p id="alert" role="alert"></p>
+      <div class="rgb-row">
+        <button id="action" class="primary" disabled>打开相机</button>
+        <button id="stop" hidden>结束并释放相机</button>
+      </div>
+      <p class="rgb-note">只保存未加标记的彩色原图。结束后再次打开会新建一轮。网页断开 45 秒后释放相机。</p>
+    </section>
+    <div>
+      <section class="rgb-panel">
+        <h2>ChArUco · A4 标定板</h2>
+        <p>7 × 5 格，格长 38 mm，标签 30 mm。核对两条 100 mm 标尺，保持纸面平整。</p>
+        <div class="rgb-row"><b>01　采集与拟合</b><span id="train">—</span></div>
+        <p class="rgb-note">从桌面中央开始，按蓝圈移动，随后靠近镜头、抬起橙线标出的板边。至少露出 12 个内角点，停稳后自动拍摄。</p>
+        <div class="rgb-row"><b>02　独立验证</b><span id="check">—</span></div>
+        <p class="rgb-note">换角度重新拍摄九个区域，再平放到工作台检查。验证图不参与拟合。</p>
+      </section>
+      <section class="rgb-panel rgb-stage">
+        <h2>出厂值与本次拟合</h2>
+        <table>
+          <thead><tr><th>像素</th><th>出厂</th><th>拟合</th></tr></thead>
+          <tbody id="numbers"></tbody>
+        </table>
+        <p id="fit" class="rgb-note"></p>
+        <p class="rgb-note">验证 RMS 只衡量彩色图的重投影误差。这里不校准深度、双目或机械臂，也不写回相机。</p>
+        <p id="path" class="rgb-note"></p>
+      </section>
+    </div>
+  </div>
+</main>
+</body></html>

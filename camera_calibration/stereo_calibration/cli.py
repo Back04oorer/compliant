@@ -53,6 +53,11 @@ def main():
             command.add_argument("--right-images", required=True)
             command.add_argument("--left-params")
             command.add_argument("--right-params")
+    rgb = commands.add_parser("realsense", help="Guided D435i RGB intrinsics (A4 pinhole)")
+    rgb.add_argument("--serial", required=True, help="Exact D435i serial from librealsense")
+    rgb.add_argument("--port", type=int, default=8765)
+    rgb.add_argument("--output", default="sessions/realsense")
+    rgb.add_argument("--no-browser", action="store_true")
     gui = commands.add_parser("gui", help="Open the local guided calibration dashboard")
     source = gui.add_mutually_exclusive_group()
     source.add_argument("--session", help="Resume an existing session, initially paused")
@@ -166,6 +171,14 @@ def main():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(pdf(PRESETS[args.preset]))
         print(path.resolve())
+        return
+
+    if args.command == "realsense":
+        from .mono_web import serve
+
+        if not args.serial.isdecimal() or not 1 <= args.port <= 65535:
+            parser.error("Provide a numeric D435i serial and a valid port.")
+        serve(args.serial, args.output, args.port, args.no_browser)
         return
 
     if args.command == "gui":

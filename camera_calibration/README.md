@@ -10,7 +10,43 @@ correction added. It does **not** mean “one camera”: each camera in a stereo
 has its own intrinsic matrix and distortion coefficients. Stereo extrinsics give
 the rotation and translation between those cameras.
 
-## Start
+## TopCam on Legion · RealSense D435i
+
+For the overhead RGB stream, run this from the project directory on the camera host.
+The serial below is the lab TopCam's **SDK serial**. Keep the camera fixed and use
+the packaged A4 ChArUco board (7 × 5, 38/30 mm, DICT_APRILTAG_25h9). Check both
+100 mm print scales before mounting it flat.
+
+```bash
+~/.local/bin/uv run --locked --extra realsense stereo-calibrate realsense \
+  --serial 947522072236 --output "$HOME/Brian/compliant/data/calibration/top_rgb"
+```
+
+The RGB dashboard uses the **whole 640 × 480 color frame** at 30 FPS in BGR8.
+The separate `gui` command splits stereo frames even with `--model pinhole`.
+Close other TopCam viewers first. Use `--no-browser` for a remote terminal.
+Open http://127.0.0.1:8765 on Legion or forward the same loopback port via SSH.
+
+1. Click **打开相机**, then **开始采集**. Start at normal working distance.
+   Move the cross into each blue circle, bring the board closer, then lift
+   the orange highlighted edge toward the camera. Hold still for each capture.
+   The program fits the project's five-coefficient pinhole model on 14 raw PNGs.
+2. Change the board's tilt or distance and click **开始验证**. Capture nine
+   fresh views, then lay the board flat on the work surface and click
+   **开始桌面检查**. Both the frozen fit and SDK intrinsics are evaluated on
+   the same detected pixels. A failed pose stays in the report.
+3. A pause keeps the current run in memory. Closing the camera or disconnecting
+   for 45 seconds releases it. Opening again starts a new run. Ctrl+C stops
+   the server. Under each unique `rgb-*` directory, `source.json` records the
+   stream and board, `fit/intrinsics_pinhole.npz` holds the candidate and
+   `comparison.json` records independent reprojection errors in pixels.
+
+This mode accepts the lab D435i's zero SDK color distortion coefficients.
+It rejects other distortion vectors to avoid assuming an inverse model can be
+used as an OpenCV forward model. It never writes camera settings, applies a fit
+to the robot, or measures depth accuracy, stereo extrinsics or hand–eye pose.
+
+## Start the side-by-side stereo dashboard
 
 The dashboard targets **Linux** (V4L2 capture and POSIX session locks). Install
 [uv](https://docs.astral.sh/uv/getting-started/installation/) and Python 3.12+;
