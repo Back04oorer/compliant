@@ -1,0 +1,75 @@
+"""Exercise the actual Bash menu in a temporary tree with no ROS or hardware."""
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import subprocess
+
+import pytest
+
+
+def executable(path, body):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/usr/bin/env bash\nset -eu\n" + body)
+    path.chmod(0o755)
+
+
+@pytest.fixture
+def menu(tmp_path):
+    tui = tmp_path/"tui"
+    shutil.copy2(Path(__file__).resolve().parents[1]/"tui", tui)
+    candidate = tmp_path/"outputs/topcam_fp_student_20261214_100hz"
+    driver = candidate/"dual_arm_teleop/teleop"
+    executable(driver, """
+echo "driver $$ $*" >> "$EVENTS"
+exec sleep 8
+""")
+    (candidate/"topcam.sha256").write_text(
+        f"{hashlib.sha256(driver.read_bytes()).hexdigest()}  dual_arm_teleop/teleop\n")
+    executable(candidate/"scripts/student_right", """
+if [[ -n "${BRIAN_TUI_FOLLOWER_PID:-}" ]]; then
+  for i in {1..100}; do
+    if grep -q '^driver ' "$EVENTS"; then break; fi
+    sleep .01
+  done
+  kill -0 "$BRIAN_TUI_FOLLOWER_PID"
+fi
+echo "student ${BRIAN_TUI_FOLLOWER_PID:-none} $*" >> "$EVENTS"
+if [[ "$2" == check ]]; then exit 1; fi
+""")
+    executable(tmp_path/"dual_arm_teleop/teleop", 'echo "old driver $*" >> "$EVENTS"')
+    executable(tmp_path/"scripts/student_right", 'echo "old $*" >> "$EVENTS"')
+    events = tmp_path/"events"
+    events.touch()
+    env = dict(os.environ, EVENTS=str(events), XDG_STATE_HOME=str(tmp_path))
+    env.pop("BRIAN_TUI_FOLLOWER_PID", None)
+
+    def run(keys):
+        result = subprocess.run([tui], input=keys, env=env, timeout=6, check=True,
+                                text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        return result.stdout, events.read_text().splitlines()
+    return run
+
+
+def test_topcam_readonly_and_failure_return_to_menu(menu):
+    text, calls = menu("9\n0\n2\n3\nb\n5\nq\n")
+    assert "TopCam 操作未完成" in text
+    assert calls == ["student none topcam offline student", "student none topcam check student",
+                     "student none topcam preview student", "old deploy"]
+
+
+def test_topcam_log_return_reuses_driver_and_quit_reaps_it(menu):
+    text, calls = menu("9\n1\nb2\n1\nb4\nb\n2\n1\nb\nq\n")
+    assert "本窗口已启动另一版" in text
+    pid = int(calls[0].split()[1])
+    assert calls == [f"driver {pid} right follower --require-up",
+                     f"student {pid} topcam check student", f"student {pid} topcam deploy student"]
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+
+
+def test_corrupt_candidate_cannot_start_driver(menu, tmp_path):
+    (tmp_path/"outputs/topcam_fp_student_20261214_100hz/dual_arm_teleop/teleop").write_text("exit 1")
+    text, calls = menu("9\n1\nb\nq\n")
+    assert "未启动从臂" in text
+    assert not calls
