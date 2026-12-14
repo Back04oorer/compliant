@@ -14,6 +14,25 @@ from pure_teleop.internal.can_setup import CanLink
 
 
 class TuiMenuTest(unittest.TestCase):
+    def test_feedback_panel_does_not_launch_a_second_driver(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "dual_arm_teleop").mkdir()
+            (base / "scripts").mkdir()
+            shutil.copy2(ROOT.parent / "tui", base / "tui")
+            panel = base / "scripts/nero_next"
+            panel.write_text('#!/bin/sh\necho "panel $*"\n')
+            panel.chmod(0o755)
+            with pexpect.spawn(str(base / "tui"), encoding="utf-8", timeout=5,
+                               env=dict(os.environ, XDG_STATE_HOME=tmp)) as menu:
+                for key in ("2", "4"):
+                    menu.expect_exact("选择 >")
+                    menu.sendline(key)
+                menu.expect_exact("panel feedback")
+                menu.expect_exact("选择 >")
+                menu.sendline("q")
+                menu.expect(pexpect.EOF)
+
     def test_menu_routes(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

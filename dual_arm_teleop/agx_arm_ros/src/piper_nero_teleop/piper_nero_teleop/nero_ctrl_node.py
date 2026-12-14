@@ -67,6 +67,7 @@ from piper_nero_teleop.gripper_haptic import (
     spring_align_result,
     spring_hold_result,
 )
+from piper_nero_teleop.next_feedback import FeedbackBridge, LIMIT_NM
 from piper_nero_teleop.student_receipt import TIMED_ARM_GAP, TIMED_HOLD_PREFIX, TIMED_JS_PREFIX, TIMED_PROBE_PREFIX
 from piper_nero_teleop.student_receipt import COMMAND_PREFIX, JS_PREFIX, JS_PROBE_PREFIX, MIT_HOLD_PREFIX, PROBE_PREFIX, RECEIPT_TOPIC
 from piper_nero_teleop.gripper_width import (
@@ -206,6 +207,7 @@ class NeroCtrlNode(Node):
         self._init_runtime_state()
         self._init_arm()
         self._setup_ros_interfaces()
+        self._next_feedback = self._open_next_feedback()
 
         self._publisher_thread = threading.Thread(
             target=self._publisher_loop,
@@ -219,6 +221,21 @@ class NeroCtrlNode(Node):
         )
         self._publisher_thread.start()
         self._control_thread.start()
+
+    def _open_next_feedback(self):
+        interface = os.environ.get("NERO_RIGHT_FOLLOWER_CAN")
+        if (not interface or os.environ.get("NERO_TELEOP_SCOPE") != "right"
+                or self.role != "leader" or self.teleop_ns != "master_right"
+                or self.robot_ns != "slave_right" or self.arm_joint_count != 7
+                or self.follower_control_mode != "mit_gravity"
+                or not self.mit_enable_tor or not self.mit_enable_gravity
+                or self.gravity_mix_mode != "additive"):
+            return None
+        try:
+            return FeedbackBridge(interface)
+        except OSError as exc:
+            self.get_logger().warn(f"NEXT panel unavailable, keeping original feedback: {exc}")
+            return None
 
     def _declare_parameters(self):
         self.declare_parameter("role", "leader")
@@ -827,6 +844,7 @@ class NeroCtrlNode(Node):
         self._gripper_width_valid = False
         self._filter_initialized = False
         self._latest_joint_stamp = 0.0
+        self._local_sample_received_at = 0.0
 
         self._command_lock = threading.Lock()
         self._student_js_requested = False
@@ -2263,6 +2281,7 @@ class NeroCtrlNode(Node):
         follower_efforts: List[float],
         gravity_efforts: List[float],
         feedback_scale: float,
+        next_blend=None,
     ) -> List[float]:
         torques = []
         for index in range(self.arm_joint_count):
@@ -2282,7 +2301,15 @@ class NeroCtrlNode(Node):
             elif self.gravity_mix_mode == "gravity_only":
                 total = gravity
             else:
-                total = torque_cmd * self.mit_torque_scale[index] + gravity
+                feedback = torque_cmd * self.mit_torque_scale[index]
+                if next_blend is not None and self.mit_enable_tor and self.mit_enable_gravity:
+                    # NEXT already subtracts predicted free-motion torque (including gravity).
+                    weight, residual = next_blend
+                    projected = (residual[index] * self.mit_torque_feedback_sign[index]
+                                 * self.mit_torque_scale[index])
+                    limited = _clamp(projected, -LIMIT_NM, LIMIT_NM) * feedback_scale
+                    feedback = (1. - weight) * feedback + weight * limited
+                total = feedback + gravity
             torques.append(
                 _clamp(total, -self.mit_max_torque_abs[index], self.mit_max_torque_abs[index])
             )
@@ -3173,6 +3200,8 @@ class NeroCtrlNode(Node):
             self._filtered_gripper_opening = filtered_gripper_opening
             self._filtered_gripper_force = filtered_gripper_force
             self._gripper_width_valid = bool(gripper_width_valid)
+            if self._latest_joint_stamp != stamp:
+                self._local_sample_received_at = time.monotonic()
             self._latest_joint_stamp = stamp
 
         if not self.control_ready:
@@ -3390,9 +3419,17 @@ class NeroCtrlNode(Node):
             gravity_received_at = float(self._follower_gravity_received_at)
 
         feedback_scale = self._robot_feedback_scale()
-        if not self._message_is_fresh(gravity_received_at):
+        gravity_fresh = self._message_is_fresh(gravity_received_at)
+        follower_fresh = self._message_is_fresh(follower_received_at)
+        next_blend = None
+        if self._next_feedback is not None:
+            latest = min(follower_received_at, gravity_received_at, self._local_sample_received_at)
+            valid = (feedback_scale == 1. and follower_fresh and gravity_fresh
+                     and time.monotonic() - latest < .05)
+            next_blend = self._next_feedback.poll(leader_positions, follower_positions, valid)
+        if not gravity_fresh:
             gravity_efforts = [0.0] * self.arm_joint_count
-        if not self._message_is_fresh(follower_received_at):
+        if not follower_fresh:
             follower_efforts = [0.0] * self.arm_joint_count
             follower_positions = list(leader_positions)
         if not self._message_is_fresh(follower_gripper_force_received_at):
@@ -3406,6 +3443,7 @@ class NeroCtrlNode(Node):
             follower_efforts,
             gravity_efforts,
             feedback_scale,
+            next_blend,
         )
         self._remember_leader_mit_command(
             leader_target,
@@ -3577,6 +3615,8 @@ class NeroCtrlNode(Node):
             if hasattr(self, "agx_arm") and self.agx_arm is not None:
                 self.agx_arm.disconnect()
         finally:
+            if self._next_feedback is not None:
+                self._next_feedback.close()
             super().destroy_node()
 
 

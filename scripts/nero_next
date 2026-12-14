@@ -7,6 +7,11 @@ source .foundationpose/tools/preview_env.sh
 export OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1
 export PYTHONPATH="$PWD/scripts:$PWD/scripts/next_nero/vendor:$PWD/dual_arm_teleop/scripts"
 py=.foundationpose/preview-env/bin/python
+if [[ "${1:-}" == feedback ]]; then
+    shift
+    export PYTHONPATH="$PYTHONPATH:$PWD/dual_arm_teleop/agx_arm_ros/src/piper_nero_teleop"
+    exec "$py" -B -u -m next_nero.feedback "$@"
+fi
 if [[ "${1:-}" == test ]]; then
     exec "$py" -B -m unittest discover -s tests -p test_nero_next.py -v
 fi

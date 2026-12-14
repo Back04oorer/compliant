@@ -78,7 +78,7 @@ main_menu() {
 }
 
 teleop_menu() {
-  printf '\nteleop\n  1. right follower\n  2. right leader\n  3. NEXT 动作示范与录制（主从臂已运行时，仅读取）\n  b. 返回\n'
+  printf '\nteleop\n  1. right follower\n  2. right leader\n  3. NEXT 动作示范与录制（主从臂已运行时，仅读取）\n  4. 右主臂力反馈对比（主从臂已运行时，A 原版 / B NEXT）\n  b. 返回\n'
 }
 
 record_right_gripper() (
@@ -109,9 +109,10 @@ while true; do
           1) if show_follower; then break; fi; continue ;;
           2) role=leader ;;
           3) ../scripts/nero_next record || true; continue ;;
+          4) ../scripts/nero_next feedback || true; continue ;;
           b|B) break ;;
           q|Q) exit 0 ;;
-          *) echo '请输入 1、2、3 或 b。'; continue ;;
+          *) echo '请输入 1、2、3、4 或 b。'; continue ;;
         esac
         ./teleop right "$role" --require-up || continue
       done ;;
