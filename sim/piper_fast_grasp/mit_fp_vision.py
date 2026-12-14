@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 FIT = ROOT/'outputs/mit_sysid/next_20261214_121443/fit.json'
 GRIPPER = ROOT/'outputs/mit_sysid/grasp_open_first_121443/legion/student_right_gripper.json'
 SPLITS = {'train': (310000, 384), 'validation': (311000, 64), 'test': (312000, 96)}
-TRACKING_SPLITS = {**SPLITS, 'fresh': (313000, 48)}
+TRACKING_SPLITS = {**SPLITS, 'fresh': (313000, 48), 'confirm': (314000, 48)}
 
 
 def plant():
@@ -191,7 +191,7 @@ if __name__ == '__main__':
     parser.add_argument('--evaluate', type=Path)
     parser.add_argument('--predict', action='store_true')
     parser.add_argument('--residual', action='store_true', help='Check jumps relative to predicted jaw motion')
-    parser.add_argument('--split', choices=('validation', 'test', 'fresh'), default='test')
+    parser.add_argument('--split', choices=tuple(k for k in TRACKING_SPLITS if k != 'train'), default='test')
     parser.add_argument('--count', type=int)
     area = parser.add_mutually_exclusive_group()
     area.add_argument('--wide', action='store_true', help='Capture a 30 cm square (evaluation reads the checkpoint)')

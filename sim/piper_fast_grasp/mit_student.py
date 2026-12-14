@@ -26,6 +26,7 @@ WIDE_SPAN = .30
 # Pixel (319.5, 239.5) projected onto the reconstructed table (Z = 2 mm).
 TOPCAM_TABLE_CENTER = (-.410, .018)
 CENTERED_SPAN = (.20, .30)
+TOPCAM_LIFT = "topcam-centered-v1"
 
 
 def wide_workspace(env, *, centered=False):
@@ -75,6 +76,11 @@ def load(path=CHECKPOINT):
     if span not in (None, WIDE_SPAN, CENTERED_SPAN):
         raise ValueError("未知 MIT 策略工作区")
     actor.wide = actor.centered or span == WIDE_SPAN
+    actor.lift_feedback = saved.get("lift_feedback")
+    if actor.lift_feedback is not None and (
+            actor.lift_feedback != TOPCAM_LIFT or not actor.centered
+            or scene_name != TOPCAM_SCENE or actor.control_hz != 100):
+        raise ValueError("抬升反馈仅适用于 TopCam 20 × 30 cm 100 Hz")
     actor.fast_close = actor.wide or (scene_name == TOPCAM_SCENE and actor.control_hz == 100
                                      and digest(Path(path)) == TOPCAM_STUDENT_SHA256)
     actor.load_state_dict(saved["actor"])
@@ -121,7 +127,27 @@ def tip_kinematics(env):
                            m.site_bodyid[tip], m.site_sameframe[tip])
 
 
-def ik(env, q, width, action):
+def lift_feedback(action, current, previous, surface, period):
+    """Blend measured tip feedback into XYZ as the Student lifts. Return the IK tilt weight."""
+    tip = current.previous
+    rise = tip[2] - surface - current.min_height
+    if previous is None or rise <= .035:
+        return 1.
+    t = min(1., (rise-.035)/.100)
+    blend = t*t*(3.-2.*t)
+    # The tilted camera loses the near edge at height. Bias the tip toward
+    # the image interior there and shorten the reach at the far edge.
+    x, y = current.xy
+    dx = np.clip(-.385-x, -.038, .016)
+    # Tip reference in base coordinates, including the measured tip-to-cube
+    # offset and extra height to overcome the larger tracking lag at long reach.
+    goal = np.array([x+dx, y, .254+.08*(-.36-x)])
+    velocity = (tip-previous.previous)/period
+    action[:3] += blend*(.9*(goal-tip) - .022*velocity - action[:3])
+    return 1.-.9*blend
+
+
+def ik(env, q, width, action, *, tilt_weight=1.):
     """Damped measured-state IK. Its position target is sent without a Kv/Kp lead."""
     m, r = env.model, env.reference
     pos, rot = np.zeros((3, m.nv)), np.zeros((3, m.nv))
@@ -132,6 +158,10 @@ def ik(env, q, width, action):
     lo, hi = env.limits.copy()
     hi[5] = min(hi[5], .805+.50*max(0., 1.50-q[6]))
     if action[2] > 0:
+        # At long reach the wrist runs out of travel while keeping the
+        # fingers vertical. The lift profile prioritizes the tip position.
+        jac[3:5] *= tilt_weight
+        delta[3:5] *= tilt_weight
         # Redistribute the task when a joint saturates. Give translation and
         # tilt higher priority than yaw rather than clipping the solution.
         jac[5] *= .04
@@ -241,11 +271,14 @@ class MitStudent(StudentChecks):
         # XYZ is an offset in metres, yaw in radians. Only the jaw coordinate
         # maps to a normalized interval for the shared gripper protocol.
         action = motion.astype(float)
+        tilt_weight = 1.
+        if getattr(self.actor, "lift_feedback", None) == TOPCAM_LIFT:
+            tilt_weight = lift_feedback(action, self.pending, self.progress, env.surface, self.period)
         if action[2] > 0 and width < .035:
             raise ValueError("夹爪已接近空夹目标，停止抬升")
         action[4] = np.clip(action[4], -1., 1.)
         opening = .05*(action[4]+1.)
-        target = np.r_[ik(env, q, width, action), opening]
+        target = np.r_[ik(env, q, width, action, tilt_weight=tilt_weight), opening]
         ref.qpos[env.qa] = target[:7]
         tip_kinematics(env)
         return action, target, np.stack((tip, ref.site_xpos[env.tip]))

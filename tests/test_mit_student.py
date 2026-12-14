@@ -58,6 +58,20 @@ def test_actor_can_close_and_descend_together_then_lift_immediately(runtime):
     assert tips[1, 2]-tips[0, 2] > .025
 
 
+def test_lift_feedback_preserves_descent_and_uses_measured_tip_velocity(runtime):
+    xy = np.array([-.32, .04])
+    original = np.array([.01, .02, -.03, .04, -.5])
+    action = original.copy()
+    low = runtime.Progress(xy, 0., np.r_[xy, .022], .020)
+    assert runtime.lift_feedback(action, low, low, .002, .01) == 1.
+    np.testing.assert_array_equal(action, original)
+    high = runtime.Progress(xy, 0., np.r_[xy, .22], .020)
+    prev = runtime.Progress(xy, 0., np.r_[xy, .218], .020)
+    assert runtime.lift_feedback(action, high, prev, .002, .01) == pytest.approx(.1)
+    np.testing.assert_allclose(action[:3], [-.038*.9, 0., .9*(.254-.08*.04-.22)-.022*.2], atol=1e-12)
+    np.testing.assert_array_equal(action[3:], original[3:])
+
+
 def test_mit_kinematics_matches_full_forward(runtime):
     mj = runtime.mujoco
     env = runtime.MitStudent(None).env

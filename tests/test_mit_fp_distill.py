@@ -1,4 +1,7 @@
 """TopCam distillation contracts. No camera, GPU, saved weights or live driver."""
+from dataclasses import replace
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -8,7 +11,7 @@ pytest.importorskip('gymnasium')
 pytest.importorskip('scipy')
 
 from sim.piper_fast_grasp.mit_fp_distill import labels, rollout
-from sim.piper_fast_grasp.mit_fp_vision import SPLITS, motion_seed
+from sim.piper_fast_grasp.mit_fp_vision import TRACKING_SPLITS, motion_seed
 from sim.piper_fast_grasp.mit_student import MitStudent, TOPCAM_SCENE, network
 from sim.piper_fast_grasp.mit_trial_eval import trial_episode
 from sim.piper_fast_grasp.train_mit_student import Plant
@@ -84,7 +87,7 @@ def test_motion_prior_uses_camera_coordinates_and_preserves_validated_seed():
 
 
 def test_split_seeds_are_disjoint():
-    groups = [set(range(start, start+count)) for start, count in SPLITS.values()]
+    groups = [set(range(start, start+count)) for start, count in TRACKING_SPLITS.values()]
     assert len(set.union(*groups)) == sum(map(len, groups))
 
 
@@ -136,6 +139,32 @@ def test_centered_checkpoint_preserves_xy_features_and_moves_capture(tmp_path, s
     torch.save(dict(payload, workspace_center_m=(-.44, -.018)), file)
     with pytest.raises(ValueError, match='中心'):
         load(file)
+
+
+def test_lift_feedback_requires_explicit_matching_profile(tmp_path, scene):
+    from sim.piper_fast_grasp.mit_student import TOPCAM_LIFT, load
+    from sim.piper_fast_grasp.mit_ppo import export
+
+    env, actor = scene
+    path = tmp_path/'lift.pt'
+    payload = export(actor, 0, 100, TOPCAM_SCENE, centered=True)
+    torch.save(payload, path)
+    baseline = MitStudent(load(path), env)
+    assert baseline.actor.lift_feedback is None
+    payload['lift_feedback'] = TOPCAM_LIFT
+    torch.save(payload, path)
+    candidate = MitStudent(load(path), env)
+    state = SimpleNamespace(q=env.q, width=.076)
+    np.testing.assert_array_equal(candidate.predict(state, env.seen)[1], baseline.predict(state, env.seen)[1])
+    for ctrl in (baseline, candidate):
+        ctrl.accept()
+        # Simulate a completed descent in the accepted history.
+        ctrl.progress = replace(ctrl.progress, min_height=.02)
+    assert np.any(candidate.predict(state, env.seen)[0][:3] != baseline.predict(state, env.seen)[0][:3])
+    for changes in (dict(control_hz=50), dict(workspace_m=.30), dict(lift_feedback='unknown')):
+        torch.save(dict(payload, **changes), path)
+        with pytest.raises(ValueError, match='抬升反馈'):
+            load(path)
 
 
 def test_delayed_gripper_queue_resets_between_layouts(scene):

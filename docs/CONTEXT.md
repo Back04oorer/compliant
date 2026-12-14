@@ -10,7 +10,7 @@
 
 ### TopCam 右臂抓取 · 2026-12-14
 
-**当前训练区 20 × 30 cm**　5090 的 `mit_ppo` 和 `mit_fp_vision` 通过 `--centered` 选择相机画面中心在桌面的投影，中心 X −41.0、Y +1.8 cm。最新实验为 `outputs/pose_student/topcam_center_20x30_01/`。学生在相同 48 个摆位上用真值通过 18 次，用逐帧 FoundationPose 通过 9 次。仅完成离线训练和验证。见[摆位和测试](NERO_TOPCAM_WIDE.md#相机居中的-20--30-cm-训练区)。
+**当前训练区 20 × 30 cm**　5090 的 `mit_ppo` 和 `mit_fp_vision` 通过 `--centered` 选择相机画面中心在桌面的投影，中心 X −41.0、Y +1.8 cm。最新实验 `outputs/pose_student/topcam_center_20x30_02/` 复用 01 蒸馏学生，加入抬升反馈和倾角权重调整。逐帧 FoundationPose 在原测试组从 9/48 提高到 38/48，独立验证组从 7/48 提高到 43/48。近基座边缘仍易失败，仿真关节速度峰值增大。仅做离线验证，未切换 Legion。见[抬升反馈实验](NERO_TOPCAM_WIDE.md#抬升反馈实验)。
 
 **30 cm 从头训练对照**　5090 的 `outputs/pose_student/topcam_30cm_scratch_01/expand/student.pt` 是从随机初始化、先在中心学稳持再扩区的 PPO 教师。含夹爪延迟的真值位姿测试中，随机摆位成功 13/48，固定网格 38/147。对照旧教师分别为 10/48 和 39/147。此次仅完成仿真教师训练和评估，详见[训练记录](NERO_TOPCAM_WIDE.md#从头训练对照)。
 
