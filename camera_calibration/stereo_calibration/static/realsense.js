@@ -4,6 +4,7 @@ let action = 'open', timer, pending = null, busy = false;
 
 function display(s) {
   el('serial').textContent = s.serial;
+  el('pen-link').hidden = s.connected;
   el('stop').hidden = !s.connected;
   if (!s.connected) el('video').removeAttribute('src');
   if (s.image) el('video').src = 'data:image/jpeg;base64,' + s.image;

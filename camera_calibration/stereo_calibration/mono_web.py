@@ -11,10 +11,18 @@ from typing import Literal
 import cv2
 import uvicorn
 from fastapi import HTTPException
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
 
 from .mono import MonoSession
+from .pen import PenController
 from .realsense import open_color
-from .web import local_app
+from .web import STATIC, local_app
+
+
+class PenRequest(BaseModel):
+    revision: str
+    run: str | None = None
 
 
 class RGBController:
@@ -63,8 +71,9 @@ class RGBController:
                 raise
 
 
-def create_rgb_app(serial, output, port, source=open_color):
+def create_rgb_app(serial, output, port, source=open_color, *, pen=None):
     controller = RGBController(serial, output, source)
+    pen = pen or PenController(serial, output, source)
 
     async def watch():
         while True:
@@ -82,6 +91,30 @@ def create_rgb_app(serial, output, port, source=open_color):
             await asyncio.to_thread(controller.command, "close")
 
     app = local_app("RealSense RGB", "realsense.html", port, lifespan)
+
+    @app.get("/pen")
+    def pen_page():
+        return FileResponse(STATIC / "pen.html")
+
+    @app.get("/api/pen/image/{filename}")
+    def pen_image(filename: str):
+        with controller.lock:
+            if not any(p["file"] == filename for p in pen.data.get("photos", [])):
+                raise HTTPException(404, "当前记录中无此图像。")
+            return FileResponse(pen.path / filename)
+
+    @app.post("/api/pen/{action}")
+    def pen_command(
+        action: Literal["state", "start", "record", "confirm", "photo", "undo", "reset"],
+        request: PenRequest,
+    ):
+        with controller.lock:
+            if controller.read and action in ("photo", "start"):
+                raise HTTPException(409, "请先在 RGB 内参页点击「结束并释放相机」。")
+            try:
+                return pen.command(action, request.revision, request.run)
+            except (OSError, RuntimeError, ValueError, ImportError, cv2.error) as error:
+                raise HTTPException(409, str(error)) from error
 
     @app.post("/api/rgb/{action}")
     def command(action: Literal["state", "open", "start", "pause", "close", "frame"]):
