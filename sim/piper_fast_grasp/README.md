@@ -121,6 +121,19 @@ run=outputs/pose_student/topcam_new_run
 
 带 `--mit-policy` 时先在仿真中闭环运行一次，再按实时时间回放关节与物体位姿。无窗口导出包含带重力补偿的独立 MJCF、网格、`home` 关键帧、`rollout.npz` 和 `metrics.json`。单独加载 MJCF 可复现动力学和初始状态，控制策略在 Python 中执行。策略输入包含带偏差的初始方块位姿，未接入 RGB-D 识别。参见 [PPO 实验记录](../../docs/NERO_MIT_PPO.md) 了解本轮多阶段训练与独立复测。
 
+**从已有 PPO 权重续训**　`--refine-ppo` 读取同一场景的策略，重新初始化价值网络和优化器。`--refine-std` 指定探索噪声的起始倍率，默认从 0.13 逐步降至 0.03。学习率也乘以该倍率。下例从 04 所选检查点对应的倍率 0.065 接续。
+
+```bash
+parent=outputs/pose_student/mit_ppo_topcam_20261214_100hz_mj410_04
+.venv-lift/bin/python -m sim.piper_fast_grasp.mit_ppo \
+    --output outputs/pose_student/topcam_mixed_run --refine-ppo "$parent/student.pt" \
+    --scene d435-right-20261214 --control-hz 100 --pad-reward --mix-stress \
+    --seed 121453 --steps 900000 --episodes 48 --workers 6 --validation 48 \
+    --eval-every 6 --lr .00058 --refine-std .065
+```
+
+`--mix-stress` 在每批训练中交替使用常规回合与扰动回合。扰动复用 `StressPlant` 的起姿偏差、量化及 5 ms 指令延迟。每个验证种子在两种条件下各跑一次。`validation.jsonl` 中 `nominal_success`、`stress_success` 为各自成功率，`success` 为合计成功率。先按合计成功数选权重，同分时优先比较 2 秒内完成数。若启用 `--library`，混合采样需用当前 `mit_ppo_step.c` 对应的 MuJoCo 版本重新编译。
+
 ### 按实机顶视 D435i 适应右臂抓取
 
 `--scene d435-right` 使用右臂基座坐标。固定相机的外参来自序列号 947522072236 的会话

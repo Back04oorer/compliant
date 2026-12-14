@@ -53,6 +53,9 @@ class Plant(SteadyCubeEnv):
     def width(self):
         return float(-np.diff(self.data.qpos[self.fingers])[0])
 
+    def feedback(self):
+        return self.q, float(np.clip(self.width, 0., .1))
+
     def _contacts(self):
         grip, supported, load = super()._contacts()
         center = self.data.body(self.box_body).xpos.copy()
@@ -127,6 +130,12 @@ def teacher(x):
 
 class StressPlant(Plant):
     """Sensitivity probe, not another identified model."""
+    delay_ticks = 5  # 5 ms at the 1 kHz physics rate
+
+    def feedback(self):
+        q, width = super().feedback()
+        return np.deg2rad(np.round(np.rad2deg(q), 3)), round(width, 6)
+
     def reset(self, *, seed, options=None):
         self.substep = None
         nominal = self.start_joints
@@ -149,7 +158,7 @@ class StressPlant(Plant):
             # of the fit's near-zero delay. V112 position field is 16 bits.
             quantum = 25./65535
             target = np.floor((target+12.5)/quantum)*quantum-12.5
-            if self.substep < 5:
+            if self.substep < self.delay_ticks:
                 target = self.previous_target
             self.substep += 1
             self.previous_target = target
@@ -184,10 +193,8 @@ def rollout(env, actor, case, *, collect=False, trace=None):
     gap = step = jaw_gap = speed = 0.
     blocked = None
     while not env.done:
-        state = SimpleNamespace(q=env.q, qd=d.qvel[env.dofs], width=float(np.clip(env.width, 0, .1)))
-        if isinstance(env, StressPlant):
-            state.q = np.deg2rad(np.round(np.rad2deg(state.q), 3))
-            state.width = round(state.width, 6)
+        q, width = env.feedback()
+        state = SimpleNamespace(q=q, qd=d.qvel[env.dofs], width=width)
         pose = env.seen.astype(float)
         pose[:2] += env.bias
         if anchor is None:

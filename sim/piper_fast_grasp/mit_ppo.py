@@ -18,7 +18,7 @@ from .mit_student import (DEFAULT_SCENE, MIT_SCENES, DEFAULT_HZ, FEATURES, FIT_S
                           TRIAL_SECONDS, URDF, MitStudent, digest, load, network)
 from .run_record import record_run, write_json, write_status
 from .student_trial import mit_waypoint
-from .train_mit_student import Plant, physical_weights
+from .train_mit_student import Plant, StressPlant, physical_weights
 
 # Unit conversion for the Gaussian and its loss only. No tanh or Cartesian clip.
 UNITS = (.030, .030, .045, .18, 1.)
@@ -38,6 +38,7 @@ class Sampler(Plant):
                 or self.lift_target != .2):
             raise ValueError('Sampling library or task version mismatch')
         self.ticks = round(self.period/self.model.opt.timestep)
+        self.library = lib
         self.advance = lib.advance_ticks
         self.advance.argtypes = [ctypes.c_void_p]*4 + [ctypes.c_double]*2 + [ctypes.c_int]
         self.advance.restype = None
@@ -50,11 +51,14 @@ class Sampler(Plant):
         self.metrics[0] = self.jaw_target
         return result
 
+    def _advance(self, args):
+        self._arm_control(self.target[:7])
+        self.advance(*args, self.ticks)
+
     def step(self, action):
         d, m, s = self.data, self.model, self.metrics
-        self._arm_control(self.target[:7])
-        self.advance(m._address, d._address, self.ids.ctypes.data, s.ctypes.data,
-                     self.target[7]/2, self.start_z, self.ticks)
+        self._advance((m._address, d._address, self.ids.ctypes.data, s.ctypes.data,
+                       self.target[7]/2, self.start_z))
         if not np.isfinite(d.qpos).all() or any(w.number for w in d.warning):
             raise RuntimeError('Unstable dynamics')
         self.steps += 1
@@ -74,13 +78,39 @@ class Sampler(Plant):
         return self._observe(), 0., self.done, False, dict(lost=lost, height_m=p[2]-self.start_z)
 
 
+class StressSampler(Sampler, StressPlant):
+    """Run the same perturbed plant with a delayed target switch inside each control period."""
+    def __init__(self, path, control_hz=DEFAULT_HZ, scene_name=DEFAULT_SCENE):
+        super().__init__(path, control_hz, scene_name)
+        if not hasattr(self.library, 'advance_range'):
+            raise ValueError('Rebuild mit_ppo_step.c for delayed sampling')
+        self.segment = self.library.advance_range
+        self.segment.argtypes = [*self.advance.argtypes, ctypes.c_int]
+        self.segment.restype = None
+
+    def _advance(self, args):
+        # Keep the contact clock continuous across the switch. A mid-step
+        # mj_forward would change the solver warm start relative to StressPlant.
+        for start, end in ((0, self.delay_ticks), (self.delay_ticks, self.ticks)):
+            self.substep = start
+            self._arm_control(self.target[:7])
+            self.segment(*args, start, end)
+        mujoco.mj_forward(self.model, self.data)
+
+
 def initialize(gripper, fit, library=None, control_hz=DEFAULT_HZ, scene_name=DEFAULT_SCENE,
-               pad_reward=False):
-    global env
+               pad_reward=False, mix_stress=False):
+    global env, stress_env
     Plant.gripper_config = gripper
-    env = Sampler(library, control_hz, scene_name) if library else Plant(control_hz, scene_name)
-    env.apply_arm_fit(fit)
-    env.pad_reward = pad_reward
+
+    def make(plant, sampler):
+        e = sampler(library, control_hz, scene_name) if library else plant(control_hz, scene_name)
+        e.apply_arm_fit(fit)
+        e.pad_reward = pad_reward
+        return e
+
+    env = make(Plant, Sampler)
+    stress_env = make(StressPlant, StressSampler) if mix_stress else None
 
 
 def pad_score(offset, axes):
@@ -154,13 +184,13 @@ class Gaussian:
         return torch.from_numpy(self.action*self.units)
 
 
-def episode(job):
+def episode(job, stress=False):
     seed, weights, sigma, horizon, spread, weight, precision = job
     validation = not sigma.any()
     rng = np.random.default_rng(seed)
     noise = rng.standard_normal((horizon, 5), dtype=np.float32)*sigma
     actor = Gaussian(weights, noise)
-    e = env
+    e = stress_env if stress else env
     time_scale = DEFAULT_HZ/e.control_hz
     e.reset(seed=seed, options={'layout_scale': spread})
     ctrl = MitStudent(actor, e)
@@ -169,7 +199,8 @@ def episode(job):
     best = before
     failed = blocked = False
     for i in range(horizon):
-        state = SimpleNamespace(q=e.q, width=float(np.clip(e.width, 0., .1)))
+        q, width = e.feedback()
+        state = SimpleNamespace(q=q, width=width)
         pose = e.seen.astype(float)
         pose[:2] += e.bias
         if not i:
@@ -333,12 +364,14 @@ def train(pool, cfg, out):
         weights = [p.detach().numpy() for p in actor.parameters()]
         weight = min(1., max(0., (fraction-.10)/.2))
         if precision:
-            std, spread, weight = .13-.10*fraction, 1., 1.
+            start_std = cfg['refine_std']
+            std, spread, weight = start_std-(start_std-.03)*fraction, 1., 1.
         sigma = (np.asarray(NOISE)*std).astype(np.float32)
         opt.param_groups[0]['lr'] = cfg['lr']*std
         jobs = [(cfg['seed']*100000 + iteration*cfg['episodes']+i, weights, sigma,
                  cfg['horizon'], spread, weight, precision) for i in range(cfg['episodes'])]
-        batch = list(pool.map(episode, jobs))
+        perturbed = [cfg['mix_stress'] and bool((iteration+i) % 2) for i in range(len(jobs))]
+        batch = list(pool.map(episode, jobs, perturbed))
         count, kl, stats = update(batch, actor, critic, sigma, opt, vopt, cfg['epochs'],
                                   cfg['gamma'], cfg['gae_lambda'])
         steps += count
@@ -358,8 +391,15 @@ def train(pool, cfg, out):
                     for i in range(cfg['validation'])]
             records = np.asarray([result[-1] for result in pool.map(episode, jobs)])
             score = records.mean(axis=0)
+            paired = {}
+            if cfg['mix_stress']:
+                stressed = np.asarray([r[-1] for r in pool.map(episode, jobs, [True]*len(jobs))])
+                paired = dict(nominal_success=float(score[6]), stress_success=float(stressed[:, 6].mean()))
+                # Sum paired counts before division so equal success totals
+                # use the speed tie-breaker even for non-binary fractions.
+                score = (records+stressed).mean(axis=0)/2
             selection = (score[6], score[11], score[5], score[4], score[3], score[0])
-            val = dict(steps=steps, **dict(zip(names, np.round(score, 4).tolist())))
+            val = dict(steps=steps, **dict(zip(names, np.round(score, 4).tolist())), **paired)
             print('validation', json.dumps(val), flush=True)
             with (out/'validation.jsonl').open('a') as f:
                 f.write(json.dumps(val)+'\n')
@@ -379,7 +419,11 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--library', type=Path)
     parser.add_argument('--refine-ppo', type=Path, help='Optional second phase from this run’s PPO export')
+    parser.add_argument('--refine-std', type=float, default=.13,
+                        help='Initial exploration scale during refinement, annealed to 0.03')
     parser.add_argument('--pad-reward', action='store_true', help='Shape the grasp offset on the 40 mm cube')
+    parser.add_argument('--mix-stress', action='store_true',
+                        help='Alternate nominal and perturbed episodes and validate both on the same layouts')
     parser.add_argument('--fit', type=Path, default=Path('outputs/mit_sysid/next_20261214_121443/fit.json'))
     parser.add_argument('--gripper', type=Path, default=Path('outputs/mit_sysid/grasp_open_first_121443/legion/student_right_gripper.json'))
     parser.add_argument('--workers', type=int, default=12)
@@ -396,6 +440,8 @@ def main():
     args = parser.parse_args()
     if args.horizon is None:
         args.horizon = round(2.88*args.control_hz)
+    if not .03 <= args.refine_std <= 1.:
+        parser.error('Refinement noise scale must be in [0.03, 1]')
     if min(args.workers, args.steps, args.epochs, args.eval_every, args.validation) < 1:
         parser.error('Training and validation counts must be positive')
     if args.seed < 0 or not 0 < args.lr < 1 or args.episodes < 2 or not 1 <= args.horizon <= TRIAL_SECONDS*args.control_hz:
@@ -417,7 +463,8 @@ def main():
         write_json(args.output/'config.json', cfg)
         with ProcessPoolExecutor(args.workers, initializer=initialize, mp_context=mp.get_context('fork'),
                                  initargs=(args.gripper, json.loads(args.fit.read_text())['parameters'],
-                                           args.library, args.control_hz, args.scene, args.pad_reward)) as pool:
+                                           args.library, args.control_hz, args.scene, args.pad_reward,
+                                           args.mix_stress)) as pool:
             train(pool, cfg, args.output)
 
 

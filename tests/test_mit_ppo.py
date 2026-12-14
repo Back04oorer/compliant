@@ -175,13 +175,15 @@ def test_control_clock_and_camera(ppo, tmp_path, monkeypatch, hz):
 
 
 @pytest.mark.skipif('MIT_PPO_STEP' not in os.environ, reason='optional native sampling library')
-@pytest.mark.parametrize('hz,scene', [(50, 'd435-right-cube'), (100, 'd435-right-cube'),
-                                      (100, 'd435-right-20261214')])
-def test_native_physics_matches_plant(ppo, tmp_path, monkeypatch, hz, scene):
+@pytest.mark.parametrize('hz,scene,stress', [(50, 'd435-right-cube', False), (100, 'd435-right-cube', False),
+                                             (100, 'd435-right-20261214', False), (50, 'd435-right-cube', True),
+                                             (100, 'd435-right-20261214', True)])
+def test_native_physics_matches_plant(ppo, tmp_path, monkeypatch, hz, scene, stress):
     gripper = tmp_path/'gripper.json'
     gripper.write_text('{"simulated_amplitude": 10}')
     monkeypatch.setattr(ppo.Plant, 'gripper_config', gripper)
-    python, native = ppo.Plant(hz, scene), ppo.Sampler(Path(os.environ['MIT_PPO_STEP']), hz, scene)
+    plant, sampler = (ppo.StressPlant, ppo.StressSampler) if stress else (ppo.Plant, ppo.Sampler)
+    python, native = plant(hz, scene), sampler(Path(os.environ['MIT_PPO_STEP']), hz, scene)
     for e in (python, native):
         e.reset(seed=271)
     rng = np.random.default_rng(33)
@@ -192,5 +194,64 @@ def test_native_physics_matches_plant(ppo, tmp_path, monkeypatch, hz, scene):
             e.step(np.zeros(5))
         np.testing.assert_array_equal(python.data.qpos, native.data.qpos)
         np.testing.assert_array_equal(python.data.qvel, native.data.qvel)
+        np.testing.assert_array_equal(python.data.ctrl, native.data.ctrl)
         assert python.top_touch == native.top_touch and python.table_touch == native.table_touch
         assert python.finish_s == native.finish_s
+
+
+def test_stress_uses_matched_layouts_and_quantized_feedback(ppo, tmp_path, monkeypatch):
+    from sim.piper_fast_grasp.mit_student import TOPCAM_SCENE
+    gripper = tmp_path/'gripper.json'
+    gripper.write_text('{"simulated_amplitude": 10}')
+    monkeypatch.setattr(ppo.Plant, 'gripper_config', gripper)
+    nominal, stress = ppo.Plant(100, TOPCAM_SCENE), ppo.StressPlant(100, TOPCAM_SCENE)
+    for e in (nominal, stress):
+        e.reset(seed=213006)
+    np.testing.assert_array_equal(nominal.initial_box_xy_yaw, stress.initial_box_xy_yaw)
+    np.testing.assert_array_equal(nominal.bias, stress.bias)
+    assert not np.array_equal(nominal.q, stress.q)
+    q, width = stress.feedback()
+    np.testing.assert_allclose(np.rad2deg(q), np.round(np.rad2deg(stress.q), 3))
+    assert width == round(stress.width, 6)
+    previous = stress.q.copy()
+    new = previous+.02
+    stress._action_goal(np.zeros(5))
+    for tick in range(10):
+        stress._arm_control(new)
+        actual = stress.data.ctrl[stress.arm]
+        if tick < 5:
+            np.testing.assert_array_equal(actual, previous)
+        else:
+            np.testing.assert_allclose(actual, new, rtol=0, atol=25./65535)
+
+
+def test_mixed_refinement_validates_each_seed_in_both_conditions(ppo, tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from sim.piper_fast_grasp.mit_student import TOPCAM_SCENE
+
+    gripper = tmp_path/'gripper.json'
+    gripper.write_text('{"simulated_amplitude": 10}')
+    monkeypatch.setattr(ppo.Plant, 'gripper_config', gripper)
+    fit = dict(kp=[150]*7, kv=[16]*7, armature=[.15]*7, frictionloss=[.1]*7, delay_ms=0.)
+    ppo.initialize(gripper, fit, control_hz=100, scene_name=TOPCAM_SCENE, mix_stress=True)
+    checkpoint = tmp_path/'parent.pt'
+    ppo.save(checkpoint, ppo.export(ppo.network(), 0, 100, TOPCAM_SCENE))
+    calls = []
+    run = ppo.episode
+
+    def track(job, stress=False):
+        calls.append((job[0], stress))
+        return run(job, stress)
+
+    monkeypatch.setattr(ppo, 'episode', track)
+    cfg = dict(seed=7, refine_ppo=checkpoint, refine_std=.065, mix_stress=True,
+               scene=TOPCAM_SCENE, scene_sha256=ppo.digest(ppo.MIT_SCENES[TOPCAM_SCENE]),
+               control_hz=100, lr=.0005, episodes=2, validation=2, eval_every=1, horizon=4,
+               steps=1, epochs=1, gamma=.99, gae_lambda=.95)
+    ppo.train(SimpleNamespace(map=map), cfg, tmp_path)
+    assert calls == [(700000, False), (700001, True), (212000, False), (212001, False),
+                     (212000, True), (212001, True)]
+    assert json.loads((tmp_path/'metrics.jsonl').read_text())['noise'] == .065
+    val = json.loads((tmp_path/'selection.json').read_text())
+    assert val['success'] == (val['nominal_success']+val['stress_success'])/2

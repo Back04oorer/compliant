@@ -60,11 +60,7 @@ def run(case):
     report = dict(seed=case['seed'], started=False, measured_s=None, success=False)
     with patch.object(student_trial, 'time', clock):
         for i in range(ctrl.max_steps+1):
-            state.q = p.q
-            state.width = float(np.clip(p.width, 0, .1))
-            if isinstance(p, StressPlant):
-                state.q = np.deg2rad(np.round(np.rad2deg(state.q), 3))
-                state.width = round(state.width, 6)
+            state.q, state.width = p.feedback()
             state.qd = p.data.qvel[p.dofs]
             pose = p.seen.astype(float)
             pose[:2] += p.bias

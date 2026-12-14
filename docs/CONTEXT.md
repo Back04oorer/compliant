@@ -12,6 +12,8 @@
 
 5090 已在 `d435-right-20261214` 上从随机初始化训练 [MIT 重力补偿与 100 Hz PPO](NERO_MIT_PPO.md#topcam-重建场景--2026-12-14)。MuJoCo 4.1.0 候选为 `outputs/pose_student/mit_ppo_topcam_20261214_100hz_mj410_04/student.pt`。两批独立摆位完成 159/192，成功组抬到 20 cm 中位数 0.917 秒，含 1 秒稳持共 2.011 秒。模拟部署流程通过 149/192，加入起姿、延迟与量化扰动后通过 128/192。同目录有原速双视角 `rollout.mp4` 与带重力补偿的 `scene/scene.xml`。使用仿真位姿和定位偏差，未接真机视觉或部署到 Legion。
 
+**当晚续训**　从 04 分别追加常规、混合扰动、低噪声混合扰动三组 PPO，合计 4,915,899 步。两个原测试批次中，续训组最高完成 155/192，与 04 的含稳持时间中位数相同，继续保留 04 为首选仿真候选。[续训复核](NERO_MIT_PPO.md#topcam-续训与扰动复核)另含 96 个新摆位的模拟部署结果。无真机变更。
+
 ### 顶视相机标定 · 2026-12-14
 
 在 Legion 新开 `tui` 选 **8**，通过 `scripts/topcam_calibration` 启动仓库内的 [RealSense 标定工具](../camera_calibration/README.md)。本机网页点「打开相机」才取流，终端按 Ctrl+C 停服并返回菜单。首次试读的 `outputs/topcam-08a4af3f/` 独立服务已停止。使用 `realsense` 入口和 SDK 序列号 `947522072236`，原 `gui` 入口会把单帧切成左右两幅。结果另存于 `data/calibration/top_rgb/`。

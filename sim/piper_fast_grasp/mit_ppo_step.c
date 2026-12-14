@@ -22,10 +22,11 @@ static int inner_pad(const mjData *d, const mjContact *c, int pad, int site) {
 // state = jaw target, consecutive grip ticks, grasp, top, table, max lift,
 // first height, current steady ticks, max hold ticks, finish, relative ticks,
 // relative anchor (3), min xyz (3), max xyz (3).
-void advance_ticks(const mjModel *m, mjData *d, const int *id, double *s, double goal, double z0, int ticks) {
+void advance_range(const mjModel *m, mjData *d, const int *id, double *s, double goal, double z0,
+                   int first, int end) {
     int box = id[0], body = id[1], table = id[2], tip = id[3];
     const mjtNum *p = d->xpos + 3*body;
-    for (int k = 0; k < ticks; ++k) {
+    for (int k = first; k < end; ++k) {
         s[0] += fmin(.00008, fmax(-.00008, goal-s[0]));
         d->ctrl[id[8]] = s[0];
         d->ctrl[id[9]] = -s[0];
@@ -79,5 +80,9 @@ void advance_ticks(const mjModel *m, mjData *d, const int *id, double *s, double
         ++s[7];
         if (!s[9] && s[7] >= 1001 && s[10] >= 1001) s[9] = k+1;
     }
+}
+
+void advance_ticks(const mjModel *m, mjData *d, const int *id, double *s, double goal, double z0, int ticks) {
+    advance_range(m, d, id, s, goal, z0, 0, ticks);
     mj_forward(m, d);
 }
