@@ -52,7 +52,7 @@ class FastGraspEnv(gym.Env):
         self.arm = [m.actuator(f'joint{i}').id for i in range(1, 8)]
         self.jaws = [m.actuator(f'gripper_joint{i}').id for i in (1, 2)]
         self.fingers = [m.joint(f'gripper_joint{i}').qposadr[0] for i in (1, 2)]
-        self.kp = np.array(ARM_KP)
+        self.kp = m.actuator_gainprm[self.arm, 0].copy()
         self.tip = m.site('jaw_center').id
         self.box = m.geom('grasp_box').id
         self.pad_sites = [m.site(f'inner_pad{i}').id for i in range(2)]

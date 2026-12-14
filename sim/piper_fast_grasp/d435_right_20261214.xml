@@ -1,0 +1,65 @@
+<mujoco model="NERO right arm / D435i / 2026-12-14">
+  <compiler angle="radian" eulerseq="XYZ"/>
+  <option timestep="0.001" integrator="implicitfast"/>
+  <visual>
+    <quality offsamples="4" shadowsize="2048"/>
+    <headlight ambient=".50 .51 .53" diffuse=".29 .29 .28" specular=".18 .18 .18"/>
+    <global azimuth="144" elevation="-25"/>
+  </visual>
+  <default><geom friction="0.9 0.003 0.0001" condim="4" rgba=".235 .26 .29 1"/>
+    <default class="mount">
+      <geom type="box" contype="0" conaffinity="0" rgba=".085 .10 .12 1"/>
+    </default>
+  </default>
+  <custom>
+    <numeric name="rounded_box" data=".020 .020 .020 .003"/>
+    <!-- Top-down simulated start at (-.337, -.127, .138) m, clear of the cube. -->
+    <numeric name="home_joints" data=".329000078 .392446249 .041983408 1.641050677 .156263629 .334695252 1.078974753"/>
+    <!-- NERO next_20261214_121443, seven-axis fit. Gripper parameters unchanged. -->
+    <numeric name="arm_kp" data="231.347050132 242.229191149 142.203583302 127.311431196 28.0820056843 29.884720901 11.9299943366"/>
+    <numeric name="arm_kv" data="24.0238989495 25.4224340079 14.9269144657 11.6104104316 2.50408349859 2.53866638789 1.19574661609"/>
+    <numeric name="arm_armature" data="0.29979498371 0.220000436946 0.200214130772 0.170636564296 0.0409730203286 0.0630522004151 0.0304310169874"/>
+    <numeric name="arm_frictionloss" data="0.910224233744 1.30943406036 0.891217009514 1.13084063137 0.278923206536 0.35826306838 0.235864913992"/>
+  </custom>
+  <asset>
+    <mesh name="cube_40mm_R3" file="../assets/cube_40mm_R3/cube_40mm_R3_pose_m.obj" maxhullvert="128"/>
+    <texture type="skybox" builtin="gradient" rgb1=".30 .40 .46" rgb2=".78 .83 .82" width="256" height="1536"/>
+    <material name="worktop" rgba=".14 .48 .45 1" specular=".055" shininess=".25"/>
+    <material name="cube_black" rgba=".095 .105 .115 1" specular=".18" shininess=".48"/>
+  </asset>
+  <worldbody>
+    <light pos="-.65 -.45 1.3" dir=".2 .3 -1" diffuse=".34 .34 .33" specular=".13 .13 .13"/>
+    <light pos=".24 .55 .65" dir="-.4 -.6 -.5" diffuse=".41 .43 .47" castshadow="false"/>
+    <!-- Horizontal local approximation from 18:48 RGB-D. Extents are nominal. -->
+    <geom name="grasp_table" type="box" size=".58 .60 .025" pos="-.17 -.08 -.023"
+          material="worktop" rgba=".5 .5 .5 1" contype="1" conaffinity="12"/>
+    <!-- 947522072236 / pen-20261214-173457-19adc015. World = right base_link.
+         Ideal image uses K. Compare with real RGB undistorted to the same K. -->
+    <camera name="grasp_top" pos="-0.7757375101770378 -0.008119757920682294 0.487621912868522"
+            xyaxes="0.009135336388006328 -0.998869717406609 -0.04664582807839607 0.802824794502651 -0.02048360297206279 0.5958630474706915"
+            resolution="640 480" sensorsize="640 480" focalpixel="608.0568485043864 605.3933869177686"
+            principalpixel="-0.4995771979739629 -3.983555452154206"/>
+    <camera name="grasp_detail" pos="-0.92 -0.96 0.59" xyaxes="0.81720619079 -0.576345418768 0 0.179072821954 0.253909225159 0.950506722657" fovy="36"/>
+    <!-- Synthetic 40 mm test object. No object observed in the bare-table capture. -->
+    <body name="box" pos="-.440 -.018 .022">
+      <freejoint name="box_free"/>
+      <geom name="grasp_box" type="mesh" mesh="cube_40mm_R3" mass=".055" material="cube_black"
+            rgba=".5 .5 .5 1" contype="4" conaffinity="9"/>
+    </body>
+    <!-- Visible mounting plates only. Approximate geometry, excluded from contact. -->
+    <body name="fixtures" childclass="mount">
+      <geom pos="0 0 .005" size=".082 .125 .004"/>
+      <geom pos="0 .322 .005" size=".082 .125 .004"/>
+      <geom pos="0 .322 .026" size=".039 .039 .017"/>
+      <geom type="cylinder" pos="0 .322 .056" size=".037 .014"/>
+      <geom pos="-.067 0 .017" size=".012 .032 .008"/>
+      <geom pos="-.067 .322 .017" size=".012 .032 .008"/>
+      <geom type="cylinder" pos="-.066 -.106 .01" size=".005 .0015" rgba=".45 .47 .49 1"/>
+      <geom type="cylinder" pos="-.066 .106 .01" size=".005 .0015" rgba=".45 .47 .49 1"/>
+      <geom type="cylinder" pos="-.066 .216 .01" size=".005 .0015" rgba=".45 .47 .49 1"/>
+      <geom type="cylinder" pos="-.066 .428 .01" size=".005 .0015" rgba=".45 .47 .49 1"/>
+    </body>
+  </worldbody>
+  <equality><joint joint1="gripper_joint2" joint2="gripper_joint1" polycoef="0 -1 0 0 0"/></equality>
+  <actuator/>
+</mujoco>

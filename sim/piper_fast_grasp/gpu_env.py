@@ -4,7 +4,7 @@ from mujoco_warp._src.math import quat_to_mat
 import torch
 import warp as wp
 
-from .env import ARM_KP, HOME, VerticalLift20Env
+from .env import HOME, VerticalLift20Env
 from .model import SCENE
 
 # Per-world integer state, indexed in milliseconds.
@@ -146,7 +146,7 @@ class GpuLift:
         self.loads = wp.zeros((n,3),dtype=float)
         self.ids = wp.array(range(self.d.naconmax),dtype=int)
         self.force = wp.empty(self.d.naconmax,dtype=wp.spatial_vector)
-        self.kp = wp.array(ARM_KP,dtype=float)
+        self.kp = wp.array(host.kp.tolist(),dtype=float)
         self.overflow = wp.zeros(1,dtype=int)
         self.home = torch.tensor(host.data.qpos,device='cuda',dtype=torch.float32)
         self.home_vel = torch.tensor(host.data.qvel,device='cuda',dtype=torch.float32)

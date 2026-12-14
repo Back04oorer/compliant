@@ -17,7 +17,7 @@ import torch
 from .env import VerticalLift20Env
 from .foundation_pose import BoxTracker
 from .gpu_policy import load_actor
-from .model import SCENES
+from .model import D435_SCENES, SCENES
 
 
 def write_json(path, value):
@@ -107,10 +107,10 @@ def main():
     p.add_argument('--train-seed', type=int, default=65001)
     args = p.parse_args()
     if args.camera is None:
-        args.camera = 'grasp_top' if args.scene in ('d435-right', 'd435-right-cube') else 'grasp_detail'
+        args.camera = 'grasp_top' if args.scene in D435_SCENES else 'grasp_detail'
     if args.vision_interval is None:
         args.vision_interval = 1
-        if args.vision_hz is None and args.scene in ('d435-right', 'd435-right-cube'):
+        if args.vision_hz is None and args.scene in D435_SCENES:
             args.vision_hz = 30
     if min(args.episodes, args.vision_interval, args.episodes_per_round) < 1 or args.train_rounds < 0:
         p.error('Provide positive episode counts and frame interval, and nonnegative training rounds')

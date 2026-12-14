@@ -87,6 +87,23 @@ python -m sim.piper_fast_grasp.demo --lift20-timing outputs/lift20/my_run/policy
 
 在新输出目录运行并加上 `--train-rounds 2 --episodes-per-round 8` 可训练 student。student 从 teacher 的 actor 权重初始化，在自己访问的状态上用真值 teacher 的确定性动作做监督。训练和配对评估使用独立的随机种子。输出包括 `student.pt`、逐帧估计与真值、闭环抓取结果和 `summary.json`。评估已有权重时传入 `--student 路径/student.pt`，可用 `--eval-seed` 和 `--episodes` 选择新的摆位。
 
+### 2026-12-14 右臂与 TopCam 重建
+
+新场景名为 `d435-right-20261214`。原有的 `original`、`d435-right`、`d435-right-cube` 及默认选择保持不变。在仓库根目录运行第一条命令查看顶视图，第二条查看侧视图。第三条将模型和网格导出到一个尚不存在的目录，支持无窗口运行。
+
+```bash
+.venv-lift/bin/python -m sim.piper_fast_grasp.topcam_scene
+.venv-lift/bin/python -m sim.piper_fast_grasp.topcam_scene --camera grasp_detail
+.venv-lift/bin/python -m sim.piper_fast_grasp.topcam_scene --export outputs/topcam_scene/my_export
+```
+
+用 `VerticalLift20Env(scene=SCENES["d435-right-20261214"])` 创建环境。命令行预览固定在中心摆位。导出后的 `scene.xml` 可独立加载，调用 `mujoco.mj_resetDataKeyframe(model, data, model.key("home").id)` 和 `mujoco.mj_forward(model, data)` 恢复该姿态。仓库内的 `d435_right_20261214.xml` 是供构建器装配机械臂的场景模板。
+
+- **相机**　世界系为右臂 `base_link`。顶视相机 `grasp_top` 对应 D435i 947522072236，参数来自 `data/calibration/reports/2026-12-14/topcam_right_2026-12-14.json`。按 `T_base_camera` 翻转光学坐标的 Y、Z 轴得到 MuJoCo 相机姿态。640 × 480 无畸变渲染与按原 K、D 去畸变且保留 K 的 RGB 图对应。侧视相机仅供观察。
+- **桌面**　18:48 补采的 24 帧深度在 (−400, −18) mm 附近 120 × 190 mm 区域拟合，按标定彩色射线得到中心高约 +1.9 mm，使用出厂射线约 +5.6 mm。仿真采用水平面 Z = +2 mm。桌面边界、底座饰件和颜色均为近似，饰件不参与碰撞。高度有数毫米系统不确定性，未对整个工作空间做精度验证。
+- **方块与机械臂**　采集时桌上没有方块。沿用 40 mm、圆角 3 mm、55 g 的黑色方块模型。为在顶视画面内完成垂直抬升，设定中心为 (−440, −18, 22) mm，随机范围为 X ±25 mm、Y ±45 mm、偏航 ±45°。初始关节姿态由仿真设置。七轴使用 `next_20261214_121443` 的离线拟合参数，夹爪沿用原模型。
+- **核验**　12 个独立笔尖验证点的 MuJoCo 渲染中心对实拍去畸变角点的 RMS 为 1.87 px，最大 2.95 px。用 `geometry_actions(env, False, raise_height=.216)` 和种子 0 至 11 做仿真真值抓取，12 次均抬升 20 cm 并保持 0.25 s。未验证视觉策略或真机成功率。
+
 ### 按实机顶视 D435i 适应右臂抓取
 
 `--scene d435-right` 使用右臂基座坐标。固定相机的外参来自序列号 947522072236 的会话
