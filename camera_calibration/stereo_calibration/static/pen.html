@@ -27,6 +27,7 @@
     canvas {width:100%;display:block;border-radius:9px;margin:10px 0}
     #actions {display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}
     #actions .primary {flex:1}
+    #actions [data-action="accept_tcp_error"] {background:#99460c;border-color:#99460c;color:white}
     #chooser select {width:100%;margin:6px 0;padding:8px;border:1px solid var(--line);border-radius:7px}
     dl {display:grid;grid-template-columns:auto 1fr;gap:10px;margin:12px 0;font-variant-numeric:tabular-nums}
     dd {text-align:right;margin:0;overflow-wrap:anywhere}
@@ -85,7 +86,7 @@
       <p class="hint">固定 7 × 5 格 A4 板，核对两条 100 mm 标尺。板可倾斜，纸面须平整、外露，轻触时不能下陷或滑动。</p>
       <p class="hint">拍照前移开遮挡，按定格图依次触点。完整板为 12 点拟合、另 12 点验证。验证仅反映这块板所在区域的误差。</p>
       <hr>
-      <p class="hint">结果独立保存，不写回相机或机械臂。刷新保留当前进度，停止终端服务后需重新采集。</p>
+      <p class="hint">结果独立保存，不写回相机或机械臂。刷新保留进度。重启后仅可恢复尚未确认的笔尖姿态，重新夹笔后须重采。</p>
       <p class="hint" id="path"></p>
       <button id="reset" hidden>结束本轮，返回选择</button>
     </section>

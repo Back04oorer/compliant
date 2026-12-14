@@ -20,7 +20,13 @@ function addButton(text, action, primary = false) {
   b.textContent = text;
   b.dataset.action = action;
   if (primary) b.className = 'primary';
-  b.onclick = () => send(action);
+  b.onclick = () => {
+    if (action === 'accept_tcp_error' &&
+        !confirm(current.issue + '\n\n请确认笔没有滑动或重新夹持。偏差可能影响后续触点定位，报告将保留警告。\n仅本轮接受当前误差并继续？')) return;
+    if (action === 'resume' &&
+        !confirm('确认笔与夹爪的相对位置没有变化？\n将复制原有姿态继续标定，原始记录保持不变。')) return;
+    send(action);
+  };
   el('actions').append(b);
 }
 
@@ -71,6 +77,7 @@ function metrics(s) {
   row('笔尖姿态', String(s.pivot || 0));
   if (s.tcp) {
     row('笔尖 RMS',mm(s.tcp.rms_mm));
+    row('笔尖最大偏差',mm(s.tcp.max_mm));
     row('法兰内偏移',s.tcp.tip_flange_mm.map(x => x.toFixed(1)).join(' / ') + ' mm');
   }
   row('拟合触点',(s.train || 0) + ' / ' + (s.train_ids?.length || '—'));
@@ -109,12 +116,25 @@ async function display(s) {
     s.target != null ? '角点 ID ' + s.target + '　' + (s[s.role]+1) + ' / ' + s[s.role+'_ids'].length :
     p === 'done' ? '验证 ' + mm(s.validation.rms_mm) : '右从臂 · 只读';
   el('legend').textContent = s.photo ? '定格图　橙圈为当前点，绿色为已记录，蓝色为待采集。' : '';
-  el('warning').textContent = s.issue || '';
+  const accepted = s.tcp?.accepted_warning;
+  el('warning').textContent = accepted ? '本轮已接受超标误差。' + accepted.message : s.issue || '';
   el('actions').replaceChildren();
   if (p === 'idle') {
     el('run').replaceChildren(...s.choices.map(v => new Option(v.run, v.run)));
     el('run').onchange = () => metrics(s);
-    if (s.choices.length) addButton('开始笔尖标定','start',true);
+    if (s.resume) {
+      el('run').value = s.resume.run;
+      addButton('恢复上次 ' + s.resume.count + ' 个姿态','resume',true);
+      const resume = el('actions').lastElementChild;
+      const updateResume = () => {
+        resume.hidden = el('run').value !== s.resume.run;
+        el('warning').textContent = resume.hidden ? '' : '上次未完成的笔尖标定 · ' + s.resume.name + '。仅在没有重新夹笔或滑动时恢复。';
+        metrics(s);
+      };
+      el('run').onchange = updateResume;
+      updateResume();
+    }
+    if (s.choices.length) addButton(s.resume ? '重新采集' : '开始笔尖标定','start',!s.resume);
     else el('warning').textContent = '没有匹配的已验证内参，请先在 RGB 内参页完成标定和验证。';
     addButton('刷新','state');
   }
@@ -123,6 +143,10 @@ async function display(s) {
   if (p === 'pivot') {
     addButton('记录姿态','record',true);
     if (s.tcp && !s.issue) addButton('确认 TCP','confirm');
+    if (s.can_accept_tcp_error) addButton('接受当前误差，继续标定','accept_tcp_error');
+    if (s.tcp && s.issue && s.can_accept_tcp_error === undefined) {
+      el('warning').textContent += ' 当前服务仍是旧版，请在标定终端按 Ctrl+C 后重新选 8，回到笔尖页恢复姿态。';
+    }
   }
   if (p === 'train' || p === 'check') addButton('记录当前触点','record',true);
   if (p === 'review') addButton('锁定拟合结果','confirm',true);
@@ -130,7 +154,7 @@ async function display(s) {
   if (p === 'train' && !s.train) addButton('重拍板面','photo');
   if (['pivot','train','check'].includes(p) && s[p] || ['review','final'].includes(p)) addButton('撤销上一次','undo');
   if (s.photo && s.photo.ids.length < 24 && p !== 'invalid') {
-    el('warning').textContent = '只检测到 ' + s.photo.ids.length + ' / 24 个角点。本轮仅使用实际可见的点。';
+    el('warning').textContent += ' 只检测到 ' + s.photo.ids.length + ' / 24 个角点。本轮仅使用实际可见的点。';
   }
   el('notice').hidden = ['done','invalid'].includes(p);
 }
@@ -144,7 +168,8 @@ async function send(action) {
       action==='record' ? '正在读取反馈，请保持不动…' : '正在处理…';
   try {
     const r = await fetch('/api/pen/'+action, {method:'POST', headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({revision:current?.revision || '', run:el('run').value})});
+      body:JSON.stringify({revision:current?.revision || '', run:el('run').value,
+        resume:action==='resume' ? current.resume.sha256 : undefined})});
     const s = await r.json();
     if (!r.ok) throw new Error(s.detail || '请求失败');
     current = s;
@@ -162,7 +187,7 @@ el('reset').onclick=()=>{
   if (confirm('已保存的记录会保留。结束后需从笔尖重新采集，确认结束？')) send('reset');
 };
 document.addEventListener('keydown', e=>{
-  if (e.code !== 'Space' || e.target.tagName === 'SELECT') return;
+  if (e.code !== 'Space' || e.target.closest('select, button')) return;
   e.preventDefault();
   if (!e.repeat && !busy && document.querySelector('[data-action="record"]')) send('record');
 });
