@@ -101,7 +101,11 @@ def test_topcam_checkpoint_selects_geometry_and_rejects_other_scene(ppo, tmp_pat
         mit.load(path)
 
 
-def test_wide_cli_reaches_both_samplers(ppo, tmp_path, monkeypatch):
+@pytest.mark.parametrize('mode,center,half_span', [
+    ('--wide', [-.44, -.018], [.15, .15]),
+    ('--centered', [-.41, .018], [.10, .15]),
+])
+def test_wide_cli_reaches_both_samplers(ppo, tmp_path, monkeypatch, mode, center, half_span):
     import json
     import sys
     from contextlib import nullcontext
@@ -113,7 +117,7 @@ def test_wide_cli_reaches_both_samplers(ppo, tmp_path, monkeypatch):
     monkeypatch.setattr(ppo.Plant, 'gripper_config', gripper)
     monkeypatch.setattr(ppo, 'FIT_SHA256', ppo.digest(fit))
     monkeypatch.setattr(sys, 'argv', ['mit_ppo', '--scene', ppo.TOPCAM_SCENE, '--control-hz', '100',
-                                      '--wide', '--mix-stress', '--output', str(tmp_path/'job'),
+                                      mode, '--mix-stress', '--output', str(tmp_path/'job'),
                                       '--fit', str(fit), '--gripper', str(gripper)])
 
     def pool(workers, *, initializer, initargs, mp_context):
@@ -126,12 +130,14 @@ def test_wide_cli_reaches_both_samplers(ppo, tmp_path, monkeypatch):
     ppo.main()
     for env in (ppo.env, ppo.stress_env):
         assert env.wide
-        np.testing.assert_allclose(env.layout_half_span, [.15, .15])
+        np.testing.assert_allclose(env.layout_center, center)
+        np.testing.assert_allclose(env.layout_half_span, half_span)
         offsets = []
         for seed in range(12):
             env.reset(seed=seed, options={'layout_scale': 1.})
             offsets.append(env.initial_box_xy_yaw[:2] - env.layout_center)
-        assert (np.ptp(offsets, axis=0) > .18).all()
+        assert (np.abs(offsets) <= half_span).all()
+        assert (np.ptp(offsets, axis=0) > 1.2*np.array(half_span)).all()
     assert ppo.env.jaw_delay == 0 and ppo.stress_env.jaw_delay == 2
 
 

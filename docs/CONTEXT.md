@@ -10,6 +10,8 @@
 
 ### TopCam 右臂抓取 · 2026-12-14
 
+**当前训练区 20 × 30 cm**　5090 的 `mit_ppo` 和 `mit_fp_vision` 通过 `--centered` 选择相机画面中心在桌面的投影，中心 X −41.0、Y +1.8 cm。最新实验为 `outputs/pose_student/topcam_center_20x30_01/`。学生在相同 48 个摆位上用真值通过 18 次，用逐帧 FoundationPose 通过 9 次。仅完成离线训练和验证。见[摆位和测试](NERO_TOPCAM_WIDE.md#相机居中的-20--30-cm-训练区)。
+
 **30 cm 从头训练对照**　5090 的 `outputs/pose_student/topcam_30cm_scratch_01/expand/student.pt` 是从随机初始化、先在中心学稳持再扩区的 PPO 教师。含夹爪延迟的真值位姿测试中，随机摆位成功 13/48，固定网格 38/147。对照旧教师分别为 10/48 和 39/147。此次仅完成仿真教师训练和评估，详见[训练记录](NERO_TOPCAM_WIDE.md#从头训练对照)。
 
 **30 × 30 cm 实验版**　Legion 新开菜单 9 按 W 选择，默认 5 × 9 cm。48 个新摆位上，真值位姿闭环成功 13 次，FoundationPose 闭环成功 2 次、碰桌 0 次、碰方块顶面 6 次。完成 Legion 离线回放，真机成功率待测。见[实验记录](NERO_TOPCAM_WIDE.md)。

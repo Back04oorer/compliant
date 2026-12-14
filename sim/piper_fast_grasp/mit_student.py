@@ -23,13 +23,19 @@ FEATURES = 12
 DEFAULT_SCENE = "d435-right-cube"
 MIT_SCENES = {DEFAULT_SCENE: D435_CUBE, TOPCAM_SCENE: D435_20261214}
 WIDE_SPAN = .30
+# Pixel (319.5, 239.5) projected onto the reconstructed table (Z = 2 mm).
+TOPCAM_TABLE_CENTER = (-.410, .018)
+CENTERED_SPAN = (.20, .30)
 
 
-def wide_workspace(env):
-    """Expand reset locations and leave room for drift outside the reset square."""
+def wide_workspace(env, *, centered=False):
+    """Set the placement rectangle independently of the learned XY feature origin."""
     if env.scene_name != TOPCAM_SCENE or env.control_hz != 100:
-        raise ValueError("30 cm 工作区仅用于 TopCam 100 Hz")
-    env.layout_half_span = np.full(2, WIDE_SPAN/2)
+        raise ValueError("扩展工作区仅用于 TopCam 100 Hz")
+    if not hasattr(env, 'policy_center'):
+        env.policy_center = env.layout_center.copy()
+    env.layout_center = np.array(TOPCAM_TABLE_CENTER) if centered else env.policy_center.copy()
+    env.layout_half_span = np.array(CENTERED_SPAN)/2 if centered else np.full(2, WIDE_SPAN/2)
     env.xy_min = env.layout_center - env.layout_half_span - .045
     env.xy_max = env.layout_center + env.layout_half_span + .045
 
@@ -62,7 +68,13 @@ def load(path=CHECKPOINT):
     actor.scene_name = scene_name
     actor.control_hz = checked_hz(saved.get("control_hz", DEFAULT_HZ))
     # Wide training shares the closing lead with the pinned narrow Student.
-    actor.wide = saved.get("workspace_m") == WIDE_SPAN
+    span = saved.get("workspace_m")
+    actor.centered = span == CENTERED_SPAN
+    if actor.centered and saved.get("workspace_center_m") != TOPCAM_TABLE_CENTER:
+        raise ValueError("TopCam 20 × 30 cm 工作区中心不符")
+    if span not in (None, WIDE_SPAN, CENTERED_SPAN):
+        raise ValueError("未知 MIT 策略工作区")
+    actor.wide = actor.centered or span == WIDE_SPAN
     actor.fast_close = actor.wide or (scene_name == TOPCAM_SCENE and actor.control_hz == 100
                                      and digest(Path(path)) == TOPCAM_STUDENT_SHA256)
     actor.load_state_dict(saved["actor"])
@@ -191,11 +203,12 @@ class MitStudent(StudentChecks):
         self.env = env if env is not None else VerticalLift20Env(scene=MIT_SCENES[self.scene_name])
         if env is None:
             self.env.scene_name = self.scene_name
-        self.center = None if self.scene_name == DEFAULT_SCENE else self.env.layout_center
         self.fast_close = getattr(actor, "fast_close", False)
         self.env.control_hz = self.control_hz
         if getattr(actor, "wide", False):
-            wide_workspace(self.env)
+            wide_workspace(self.env, centered=actor.centered)
+        self.center = (None if self.scene_name == DEFAULT_SCENE
+                       else getattr(self.env, 'policy_center', self.env.layout_center))
         self.progress = None
 
     def observe(self, state, pose):

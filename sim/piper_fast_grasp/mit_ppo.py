@@ -14,7 +14,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from .mit_student import (DEFAULT_SCENE, MIT_SCENES, DEFAULT_HZ, FEATURES, FIT_SHA256, PROFILE,
+from .mit_student import (CENTERED_SPAN, TOPCAM_TABLE_CENTER, DEFAULT_SCENE, MIT_SCENES, DEFAULT_HZ, FEATURES, FIT_SHA256, PROFILE,
                           TRIAL_SECONDS, URDF, MitStudent, TOPCAM_SCENE, WIDE_SPAN, digest, load, network, wide_workspace)
 from .run_record import record_run, write_json, write_status
 from .student_trial import mit_waypoint
@@ -99,7 +99,7 @@ class StressSampler(Sampler, StressPlant):
 
 
 def initialize(gripper, fit, library=None, control_hz=DEFAULT_HZ, scene_name=DEFAULT_SCENE,
-               pad_reward=False, mix_stress=False, wide=False):
+               pad_reward=False, mix_stress=False, wide=False, centered=False):
     global env, stress_env
     Plant.gripper_config = gripper
 
@@ -107,9 +107,9 @@ def initialize(gripper, fit, library=None, control_hz=DEFAULT_HZ, scene_name=DEF
         e = sampler(library, control_hz, scene_name) if library else plant(control_hz, scene_name)
         e.apply_arm_fit(fit)
         e.pad_reward = pad_reward
-        e.wide = wide
-        if wide:
-            wide_workspace(e)
+        e.wide = wide or centered
+        if e.wide:
+            wide_workspace(e, centered=centered)
             if plant is StressPlant:
                 e.delayed_gripper()
         return e
@@ -325,10 +325,12 @@ def save(path, payload):
     tmp.replace(path)
 
 
-def export(actor, steps, control_hz=DEFAULT_HZ, scene_name=DEFAULT_SCENE, wide=False):
+def export(actor, steps, control_hz=DEFAULT_HZ, scene_name=DEFAULT_SCENE, wide=False, centered=False):
+    span = CENTERED_SPAN if centered else WIDE_SPAN if wide else None
     return dict(profile=PROFILE, fit_sha256=FIT_SHA256, scene=digest(MIT_SCENES[scene_name]),
                 scene_name=scene_name, urdf=digest(URDF), gravity_compensated=True,
-                algorithm='PPO', steps=steps, control_hz=control_hz, workspace_m=WIDE_SPAN if wide else None,
+                algorithm='PPO', steps=steps, control_hz=control_hz, workspace_m=span,
+                workspace_center_m=TOPCAM_TABLE_CENTER if centered else None,
                 actor=physical_weights(actor, torch.tensor(UNITS)))
 
 
@@ -347,16 +349,18 @@ def ppo_actor(path, scene_name=None):
 
 def train(pool, cfg, out):
     torch.manual_seed(cfg['seed'])
-    wide = cfg.get('wide', False)
+    centered = cfg.get('centered', False)
+    wide = cfg.get('wide', False) or centered
     precision = cfg['refine_ppo'] is not None
     if precision:
         actor = ppo_actor(cfg['refine_ppo'], cfg['scene'])
         if actor.wide and not wide:
-            raise ValueError('Refining a wide checkpoint requires --wide')
+            raise ValueError('Refining an expanded checkpoint requires --wide or --centered')
         if wide and not actor.wide:
             # Transfer the old prior on absolute box XY without saturating tanh.
             with torch.no_grad():
-                actor[0].weight[:, -2:] *= torch.tensor([.05, .09])/WIDE_SPAN
+                span = torch.tensor(CENTERED_SPAN) if centered else WIDE_SPAN
+                actor[0].weight[:, -2:] *= torch.tensor([.05, .09])/span
     else:
         actor = network()
         nn.init.orthogonal_(actor[-1].weight, gain=.02)
@@ -367,7 +371,7 @@ def train(pool, cfg, out):
     vopt = torch.optim.Adam(critic.parameters(), lr=.002)
     steps = iteration = 0
     best = None
-    save(out/'initial.pt', export(actor, 0, cfg['control_hz'], cfg['scene'], wide))
+    save(out/'initial.pt', export(actor, 0, cfg['control_hz'], cfg['scene'], wide, centered))
     start = monotonic()
     while steps < cfg['steps']:
         fraction = steps/cfg['steps']
@@ -419,7 +423,7 @@ def train(pool, cfg, out):
                 f.write(json.dumps(val)+'\n')
             if best is None or selection > best:
                 best = selection
-                save(out/'student.pt', export(actor, steps, cfg['control_hz'], cfg['scene'], wide))
+                save(out/'student.pt', export(actor, steps, cfg['control_hz'], cfg['scene'], wide, centered))
                 write_json(out/'selection.json', val)
             save(out/'latest.pt', dict(actor=actor.state_dict(), critic=critic.state_dict(),
                                        optimizer=opt.state_dict(), value_optimizer=vopt.state_dict(),
@@ -436,7 +440,9 @@ def main():
     parser.add_argument('--refine-std', type=float, default=.13,
                         help='Initial exploration scale during refinement, annealed to 0.03')
     parser.add_argument('--pad-reward', action='store_true', help='Shape the grasp offset on the 40 mm cube')
-    parser.add_argument('--wide', action='store_true', help='TopCam 30 cm square, fast closing and delayed stress jaw')
+    area = parser.add_mutually_exclusive_group()
+    area.add_argument('--wide', action='store_true', help='TopCam 30 cm square, fast closing and delayed stress jaw')
+    area.add_argument('--centered', action='store_true', help='TopCam 20 x 30 cm centered on the table projection')
     parser.add_argument('--mix-stress', action='store_true',
                         help='Alternate nominal and perturbed episodes and validate both on the same layouts')
     parser.add_argument('--fit', type=Path, default=Path('outputs/mit_sysid/next_20261214_121443/fit.json'))
@@ -453,8 +459,8 @@ def main():
     parser.add_argument('--validation', type=int, default=12)
     parser.add_argument('--steps', type=int, default=2400000)
     args = parser.parse_args()
-    if args.wide and (args.scene != TOPCAM_SCENE or args.control_hz != 100):
-        parser.error('--wide requires the TopCam scene and 100 Hz')
+    if (args.wide or args.centered) and (args.scene != TOPCAM_SCENE or args.control_hz != 100):
+        parser.error('--wide and --centered require the TopCam scene and 100 Hz')
     if args.horizon is None:
         args.horizon = round(2.88*args.control_hz)
     if not .03 <= args.refine_std <= 1.:
@@ -481,7 +487,7 @@ def main():
         with ProcessPoolExecutor(args.workers, initializer=initialize, mp_context=mp.get_context('fork'),
                                  initargs=(args.gripper, json.loads(args.fit.read_text())['parameters'],
                                            args.library, args.control_hz, args.scene, args.pad_reward,
-                                           args.mix_stress, args.wide)) as pool:
+                                           args.mix_stress, args.wide, args.centered)) as pool:
             train(pool, cfg, args.output)
 
 

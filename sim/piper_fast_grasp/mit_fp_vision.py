@@ -77,11 +77,12 @@ class TopCamTracker(BoxTracker):
         return dict(estimate=pose.tolist(), register_ms=registration, track_ms=tracking)
 
 
-def capture(directory, *, wide=False):
+def capture(directory, *, wide=False, centered=False):
     directory.mkdir(parents=True, exist_ok=True)
     env = plant()
+    wide = wide or centered
     if wide:
-        wide_workspace(env)
+        wide_workspace(env, centered=centered)
     env.reset(seed=0)
     with mujoco.Renderer(env.model, height=480, width=640) as renderer:
         tracker = TopCamTracker(env, renderer, directory)
@@ -91,7 +92,7 @@ def capture(directory, *, wide=False):
             if path.exists():
                 saved = json.loads(path.read_text())
                 if (saved['scene'] != digest(env.scene) or saved['mujoco'] != mujoco.__version__
-                        or saved.get('wide', False) != wide):
+                        or saved.get('wide', False) != wide or saved.get('centered', False) != centered):
                     raise ValueError('Changed capture configuration')
                 records = saved['records']
                 if [r['seed'] for r in records] != list(range(start, start+len(records))):
@@ -105,7 +106,9 @@ def capture(directory, *, wide=False):
                     row['failure'] = str(error)
                 records.append(row)
                 if len(records) % 16 == 0 or len(records) == count:
-                    write_json(path, dict(scene=digest(env.scene), mujoco=mujoco.__version__, wide=wide, records=records))
+                    write_json(path, dict(scene=digest(env.scene), mujoco=mujoco.__version__, wide=wide,
+                                          centered=centered, center_m=env.layout_center.tolist(),
+                                          span_m=(2*env.layout_half_span).tolist(), records=records))
                     print(split, len(records), 'registered', sum('estimate' in r for r in records), flush=True)
 
 
@@ -140,7 +143,7 @@ def evaluate(directory, checkpoint, count, *, predict=False, residual=False, spl
     ctrl = MitStudent(load(checkpoint), env)
     report = dict(checkpoint=digest(checkpoint), scene=digest(env.scene), mujoco=mujoco.__version__,
                   predict=predict, residual=residual, split=split, delayed=delayed,
-                  span_m=(2*env.layout_half_span).tolist(), rows=[])
+                  center_m=env.layout_center.tolist(), span_m=(2*env.layout_half_span).tolist(), rows=[])
     with mujoco.Renderer(env.model, height=480, width=640) as renderer:
         tracker = TopCamTracker(env, renderer, directory)
         for seed in range(first, first+count):
@@ -190,7 +193,9 @@ if __name__ == '__main__':
     parser.add_argument('--residual', action='store_true', help='Check jumps relative to predicted jaw motion')
     parser.add_argument('--split', choices=('validation', 'test', 'fresh'), default='test')
     parser.add_argument('--count', type=int)
-    parser.add_argument('--wide', action='store_true', help='Capture a 30 cm square (evaluation reads the checkpoint)')
+    area = parser.add_mutually_exclusive_group()
+    area.add_argument('--wide', action='store_true', help='Capture a 30 cm square (evaluation reads the checkpoint)')
+    area.add_argument('--centered', action='store_true', help='Capture the centered 20 x 30 cm area')
     parser.add_argument('--delayed', action='store_true', help='Test the estimated 78 ms gripper response + 20 ms delay')
     args = parser.parse_args()
     if args.evaluate:
@@ -199,4 +204,4 @@ if __name__ == '__main__':
         evaluate(args.directory, args.evaluate, args.count, predict=args.predict,
                  residual=args.residual, split=args.split, delayed=args.delayed)
     else:
-        capture(args.directory, wide=args.wide)
+        capture(args.directory, wide=args.wide, centered=args.centered)

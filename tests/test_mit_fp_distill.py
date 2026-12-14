@@ -111,6 +111,33 @@ def test_wide_checkpoint_controls_reset_and_inference(tmp_path, scene):
     assert result['started'] and len(pairs) == 2
 
 
+def test_centered_checkpoint_preserves_xy_features_and_moves_capture(tmp_path, scene):
+    from sim.piper_fast_grasp.mit_student import load, wide_workspace
+    from sim.piper_fast_grasp.mit_ppo import export
+
+    env, actor = scene
+    file = tmp_path/'centered.pt'
+    payload = export(actor, 0, 100, TOPCAM_SCENE, centered=True)
+    torch.save(payload, file)
+    policy = load(file)
+    ctrl = MitStudent(policy, env)
+    assert ctrl.fast_close
+    np.testing.assert_allclose(ctrl.center, [-.44, -.018])
+    np.testing.assert_allclose(env.layout_center, [-.410, .018])
+    np.testing.assert_allclose(env.layout_half_span, [.10, .15])
+    env.reset(seed=310000)
+    sample = env.seen.copy()
+    wide_workspace(env)
+    np.testing.assert_allclose(env.layout_center, [-.44, -.018])
+    env.episode_steps = 2
+    result, pairs = rollout(env, dict(seed=310000, truth=sample, estimate=sample), policy, True, True)
+    assert result['started'] and len(pairs) == 2
+    np.testing.assert_allclose(pairs[0, 0, -2:], (sample[:2] - ctrl.center)/.05, atol=1e-6)
+    torch.save(dict(payload, workspace_center_m=(-.44, -.018)), file)
+    with pytest.raises(ValueError, match='中心'):
+        load(file)
+
+
 def test_delayed_gripper_queue_resets_between_layouts(scene):
     env, _ = scene
     env.delayed_gripper()

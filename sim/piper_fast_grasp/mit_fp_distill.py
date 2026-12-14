@@ -21,10 +21,11 @@ TEACHER = ROOT/'outputs/pose_student/mit_ppo_topcam_20261214_100hz_mj410_06/pair
 TEACHER_SHA = '48af9efe5c11bea53e05f8bc49d7180fcf611221facc0f8fe06ab3ed8c789020'
 
 
-def cases(folder, split, *, wide=False):
+def cases(folder, split, *, wide=False, centered=False):
     start, count = SPLITS[split]
     cache = json.loads((folder/f'{split}.json').read_text())
-    if (cache.get('wide', False) != wide or cache['scene'] != digest(MIT_SCENES[TOPCAM_SCENE]) or cache['mujoco'] != mujoco.__version__
+    if (cache.get('wide', False) != (wide or centered) or cache.get('centered', False) != centered
+            or cache['scene'] != digest(MIT_SCENES[TOPCAM_SCENE]) or cache['mujoco'] != mujoco.__version__
             or [row['seed'] for row in cache['records']] != list(range(start, start+count))):
         raise ValueError('Incomplete or mismatched FoundationPose cache')
     return cache['records']
@@ -49,7 +50,7 @@ def rollout(p, row, actor, oracle, collect):
     if 'estimate' not in row and (collect or not oracle):
         return dict(result, error=row['failure']), None
     if getattr(actor, "wide", False):
-        wide_workspace(p)
+        wide_workspace(p, centered=actor.centered)
     p.reset(seed=row['seed'], options={'bias_xy': [0., 0.]})
     if not np.allclose(p.seen, row['truth'], atol=1e-6, rtol=0):
         raise ValueError('Scene reset does not match RGB-D capture')
@@ -153,7 +154,8 @@ def run(pool, directory, output, epochs, checkpoint_path=TEACHER, expected_sha=T
         raise ValueError('Frozen teacher digest mismatch')
     teacher = load(checkpoint_path).requires_grad_(False)
     student = load(checkpoint_path).train()
-    train, val = (cases(directory, split, wide=teacher.wide) for split in ('train', 'validation'))
+    workspace = dict(wide=teacher.wide, centered=teacher.centered)
+    train, val = (cases(directory, split, **workspace) for split in ('train', 'validation'))
     x_val, y_val = labels(teacher, batch(pool, val, checkpoint_path, output, 'val_teacher', oracle=True, collect=True))
     examples, scores = [], []
     checkpoint = checkpoint_path
@@ -177,7 +179,7 @@ def run(pool, directory, output, epochs, checkpoint_path=TEACHER, expected_sha=T
     final = output/'student.pt'
     final.write_bytes((output/chosen['file']).read_bytes())
     write_status(output, 'test', len(x), selected=chosen['file'])
-    test = cases(directory, 'test', wide=teacher.wide)
+    test = cases(directory, 'test', **workspace)
     results = dict(selected=chosen['file'], student_sha256=digest(final), samples=list(map(len, examples)))
     for name, checkpoint in [('oracle', checkpoint_path), ('direct_fp', checkpoint_path), ('student_fp', final)]:
         results[name] = batch(pool, test, checkpoint, output, name, oracle=name == 'oracle')
@@ -193,18 +195,22 @@ def main():
     parser.add_argument('output', type=Path)
     parser.add_argument('--workers', type=int, default=12)
     parser.add_argument('--epochs', type=int, default=10)
-    parser.add_argument('--wide-teacher', type=Path, help='Frozen 30 cm TopCam PPO export')
+    parser.add_argument('--wide-teacher', type=Path, help='Frozen TopCam PPO export for either expanded workspace')
     args = parser.parse_args()
     source = args.wide_teacher or TEACHER
     sha = digest(source) if args.wide_teacher else TEACHER_SHA
+    centered = False
     if args.wide_teacher:
         saved = torch.load(source, map_location="cpu", weights_only=True)
-        if saved.get("algorithm") != "PPO" or not load(source).wide:
+        teacher = load(source)
+        if saved.get("algorithm") != "PPO" or not teacher.wide:
             parser.error("--wide-teacher requires a wide PPO checkpoint")
+        centered = teacher.centered
     torch.manual_seed(121406)
     torch.set_num_threads(1)
     args.output.mkdir(parents=True, exist_ok=True)
-    cfg = dict(teacher_sha256=sha, wide=bool(args.wide_teacher), seed=121406, epochs=args.epochs, mujoco=mujoco.__version__,
+    cfg = dict(teacher_sha256=sha, wide=bool(args.wide_teacher), centered=centered,
+               seed=121406, epochs=args.epochs, mujoco=mujoco.__version__,
                poses={k: digest(args.poses/f'{k}.json') for k in SPLITS}, control_hz=100, scene=TOPCAM_SCENE)
     with record_run(args.output, cfg, source):
         write_json(args.output/'config.json', cfg)
