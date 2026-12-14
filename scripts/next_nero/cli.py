@@ -230,22 +230,24 @@ def execute(args):
 
 
 def menu(args):
-    options = {"1": "check", "3": "train", "4": "monitor", "5": "preview", "6": "coverage"}
+    options = {
+        "1": ("check", "只读检查七轴信号"),
+        "2": ("train", "训练并验证 MIT 模型"),
+        "3": ("monitor", "只读显示七轴外力矩"),
+        "4": ("preview", "离线预览十个动作（不连接 CAN）"),
+        "5": ("coverage", "查看已保存数据的七轴角度范围和单段最大跨度"),
+    }
     while True:
         print("\nNEXT · 右从臂 · MIT · 不使能、不控制机械臂")
-        print("  1. 只读检查七轴信号")
-        print("  3. 训练并验证 MIT 模型\n  4. 只读显示七轴外力矩")
-        print("  5. 离线预览十个动作（不连接 CAN）")
-        print("  6. 查看已保存数据的七轴角度范围和单段最大跨度")
+        for key, (_, label) in options.items():
+            print(f"  {key}. {label}")
         print("  b. 返回")
         try:
             key = input("NEXT > ").strip().lower()
             if key in ("b", "q"):
                 return
-            if key == "2":
-                print("NEXT 录制已移至主菜单 4 → 2。")
-            elif key in options:
-                args.action = options[key]
+            if key in options:
+                args.action = options[key][0]
                 execute(args)
         except (KeyboardInterrupt, EOFError):
             return

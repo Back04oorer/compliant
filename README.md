@@ -14,11 +14,11 @@
 | 右臂主从遥操作 | `./tui`，配置及双臂命令见[遥操作说明](dual_arm_teleop/README.md) |
 | RealSense 实机预览与 FoundationPose 跟踪 | `./tui` 选 3，或运行 `./.foundationpose/preview` |
 | 录制 | Legion 的 `./tui` 选 4 → 1 录制夹爪原始数据（MCAP），选 4 → 2 录制 NEXT 示范（H5） |
-| [TopCam 右臂抓取](docs/NERO_TOPCAM_CENTERED_02.md) | Legion 的 `./tui` 选 9，C 选择 20 × 30 cm，3 只读预览，4 真机部署 |
-| [NEXT 外力矩估计](docs/NERO_NEXT.md) | Legion 的 `./tui` 选 7 |
+| [TopCam 右臂抓取](docs/NERO_TOPCAM_CENTERED_02.md) | Legion 的 `./tui` 选 7，默认 20 × 30 cm，3 只读预览，4 真机部署 |
+| [NEXT 外力矩估计](docs/NERO_NEXT.md) | Legion 的 `./tui` 选 5 |
 | 规划与离线数据处理菜单 | `python3 scripts/project_tui.py` |
 | 已有数据的离线处理 | [PiPER 数据转换](docs/03_data.md)、[ACT 训练](docs/04_training.md)、[预测检查](docs/07_rgb_act_predictions.md) |
-| [TopCam 彩色内参与右臂手眼标定](camera_calibration/README.md#topcam-on-legion--realsense-d435i) | Legion 的 `./tui` 选 8。网页右上角进入「笔尖手眼标定」，使用已有 RGB 内参和 A4 板。终端按 Ctrl+C 停止并返回菜单 |
+| [TopCam 彩色内参与右臂手眼标定](camera_calibration/README.md#topcam-on-legion--realsense-d435i) | Legion 的 `./tui` 选 6。网页右上角进入「笔尖手眼标定」，使用已有 RGB 内参和 A4 板。终端按 Ctrl+C 停止并返回菜单 |
 | 左右拼接双目标定 | `./camera_calibration/launch_gui.py`，另见[旧版双目鱼眼入口](docs/06_camera_calibration.md) |
 
 Legion 的标定样本、配置和校验清单位于 `data/legion_camera_calibration/`。40 mm 方块的 OBJ、打印用 STL 和预览图位于 [sim/assets/cube_block_40mm/](sim/assets/cube_block_40mm/)。FoundationPose 的本地运行环境位于 `.foundationpose/`，从仓库根目录运行 `./.foundationpose/run` 加训练命令。上一级的 `.foundationpose` 链接供环境中已有的绝对路径使用。

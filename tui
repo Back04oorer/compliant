@@ -102,21 +102,21 @@ main_menu() {
   echo '  2. teleop'
   echo '  3. FoundationPose 相机预览'
   echo '  4. 录制（夹爪原始数据 / NEXT 动作示范）'
-  echo '  7. NEXT 右从臂外力矩估计（检查、训练、推理）'
-  echo '  8. TopCam 相机标定（RGB 内参 / 右臂笔尖手眼标定 · A4）'
-  echo '  9. TopCam 蒸馏 Student · 右臂抓取（100 Hz MIT + FoundationPose 跟踪预测）'
+  echo '  5. NEXT 右从臂外力矩估计（检查、训练、推理）'
+  echo '  6. TopCam 相机标定（RGB 内参 / 右臂笔尖手眼标定 · A4）'
+  echo '  7. TopCam 蒸馏 Student · 右臂抓取（100 Hz MIT + FoundationPose 跟踪预测）'
   echo '  q. 退出'
 }
 
 topcam_menu() {
   echo
   echo 'TopCam 蒸馏 Student · 100 Hz MIT 重力补偿 · 30 Hz FoundationPose'
-  case "${1:-student}" in
+  case "${1:-centered}" in
     centered) echo '  当前 20 × 30 cm 相机居中版 · 抬升反馈，近基座边缘可能出画' ;;
     wide) echo '  当前 30 × 30 cm 实验版，抬升到边缘可能出画' ;;
     student) echo '  当前 5 × 9 cm' ;;
   esac
-  echo '  c 选择 20 × 30 cm，w 选择 30 × 30 cm，再按同一键恢复 5 × 9 cm'
+  echo '  c 居中 20 × 30 cm（默认） / s 原版 5 × 9 cm / w 实验版 30 × 30 cm'
   if [[ "$follower_driver" == ./teleop ]]; then
     echo '  本窗口运行着旧版从臂。请返回 2 → 1 查看日志，空载后按 Ctrl+C 停止。'
   elif [[ -n "$follower_pid" ]]; then
@@ -126,32 +126,28 @@ topcam_menu() {
   echo '  2. 只读检查（MIT 参数、驱动接口、回位路径）'
   echo '  3. 只读预览（黑块跟踪与策略推理，Q 关闭窗口）'
   echo '  4. 真机部署（M 回位 → RUN → READY 后 N 走 10 步 / G 连续，S 保持，R 原地松爪回位，Q 退出）'
-  echo '  0. 离线自检（无需相机或机械臂）'
+  echo '  5. 离线自检（无需相机或机械臂）'
   echo '  b. 返回主菜单'
 }
 
 topcam_session() {
-  local choice mode status policy=student candidate="$topcam_dir"
+  local choice mode status policy=centered candidate="$topcam_centered_dir"
   while true; do
     check_follower
     topcam_menu "$policy"
     read -rp 'TopCam > ' choice || exit 0
     case "$choice" in
-      c|C|w|W)
-        case "${choice,,}:$policy" in
-          c:centered|w:wide) policy=student; candidate="$topcam_dir" ;;
-          c:*) policy=centered; candidate="$topcam_centered_dir" ;;
-          w:*) policy=wide; candidate="$topcam_wide_dir" ;;
-        esac
-        continue ;;
+      c|C) policy=centered; candidate="$topcam_centered_dir"; continue ;;
+      s|S) policy=student; candidate="$topcam_dir"; continue ;;
+      w|W) policy=wide; candidate="$topcam_wide_dir"; continue ;;
       1) show_follower "$topcam_dir/dual_arm_teleop/teleop" || true; continue ;;
       2) mode=check ;;
       3) mode=preview ;;
       4) mode=deploy ;;
-      0) mode=offline ;;
+      5) mode=offline ;;
       b|B) return 0 ;;
       q|Q) exit 0 ;;
-      *) echo '请输入 0 至 4、c、w 或 b。'; continue ;;
+      *) echo '请输入 1 至 5、c、s、w 或 b。'; continue ;;
     esac
     if [[ ! -x "$candidate/scripts/student_right" || ! -f "$candidate/topcam.sha256" ]]; then
       echo "未找到完整的 TopCam 部署目录 $candidate" >&2
@@ -169,7 +165,7 @@ topcam_session() {
 }
 
 teleop_menu() {
-  printf '\nteleop\n  1. right follower\n  2. right leader\n  3. NEXT 动作示范与录制（主从臂已运行时，仅读取）\n  b. 返回\n'
+  printf '\nteleop\n  1. right follower\n  2. right leader\n  b. 返回\n'
 }
 
 record_right_gripper() (
@@ -234,19 +230,18 @@ while true; do
         case "$choice" in
           1) if show_follower; then break; fi; continue ;;
           2) role=leader ;;
-          3) ../scripts/nero_next record || true; continue ;;
           b|B) break ;;
           q|Q) exit 0 ;;
-          *) echo '请输入 1、2、3 或 b。'; continue ;;
+          *) echo '请输入 1、2 或 b。'; continue ;;
         esac
         ./teleop right "$role" --require-up || continue
       done ;;
     3) ../.foundationpose/preview || continue ;;
     4) record_session ;;
-    7) ../scripts/nero_next || continue ;;
-    8) calibrate_topcam ;;
-    9) topcam_session ;;
+    5) ../scripts/nero_next || continue ;;
+    6) calibrate_topcam ;;
+    7) topcam_session ;;
     q|Q) exit 0 ;;
-    *) echo '请输入 1 至 4、7 至 9 或 q。' ;;
+    *) echo '请输入 1 至 7 或 q。' ;;
   esac
 done
