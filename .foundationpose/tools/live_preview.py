@@ -8,6 +8,9 @@ import cv2
 import numpy as np
 import pyrealsense2 as rs
 
+from workspace_overlay import TrainingWorkspace
+from black_cube import BlackCubeSearch, depth_support
+
 WINDOW = "Brian | FoundationPose RGB-D"
 FP_ROOT = Path(__file__).resolve().parents[1]
 CUBE_MESH = Path("cube_40mm_R3/cube_40mm_R3_pose_m.obj")
@@ -68,7 +71,7 @@ def polygon_mask(image):
 
 
 class Tracker:
-    def __init__(self, mesh_path, tmp):
+    def __init__(self, mesh_path, tmp, *, tracking_iterations=2):
         import trimesh
         import nvdiffrast.torch as dr
         from estimater import FoundationPose
@@ -86,9 +89,10 @@ class Tracker:
         # A NumPy float64 diameter promotes crop offsets above the camera's float32 precision.
         self.est.diameter = float(self.est.diameter)
         self.bounds = mesh.bounds
+        self.tracking_iterations = tracking_iterations
 
-    def step(self, bgr, depth, K, mask=None):
-        from Utils import draw_posed_3d_box, draw_xyz_axis
+    def estimate_pose(self, bgr, depth, K, mask=None):
+        """Return T_camera_object in the color optical frame, in meters."""
         rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
         if mask is not None:
             self.est.pose_last = None
@@ -96,10 +100,20 @@ class Tracker:
                 raise ValueError("目标轮廓内缺少有效深度")
             pose = self.est.register(K=K, rgb=rgb, depth=depth, ob_mask=mask, iteration=5)
         else:
-            pose = self.est.track_one(rgb=rgb, depth=depth, K=K, iteration=2)
+            pose = self.est.track_one(rgb=rgb, depth=depth, K=K, iteration=self.tracking_iterations)
         if self.est.pose_last is None or not np.isfinite(pose).all() or pose[2, 3] <= 0:
-            raise ValueError("无有效姿态，请按 R 重新圈选")
-        vis = draw_posed_3d_box(K, img=rgb.copy(), ob_in_cam=pose, bbox=self.bounds)
+            raise ValueError("未获得有效的目标姿态")
+        return pose
+
+    def step(self, bgr, depth, K, mask=None):
+        pose = self.estimate_pose(bgr, depth, K, mask)
+        self.center_camera = pose[:3, 3].copy()
+        return self.draw(bgr, K, pose)
+
+    def draw(self, bgr, K, pose):
+        from Utils import draw_posed_3d_box, draw_xyz_axis
+        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        vis = draw_posed_3d_box(K, img=rgb, ob_in_cam=pose, bbox=self.bounds)
         vis = draw_xyz_axis(vis, ob_in_cam=pose, scale=0.05, K=K, is_input_rgb=True)
         return cv2.cvtColor(vis, cv2.COLOR_RGB2BGR)
 
@@ -118,6 +132,19 @@ def run(serial, mesh, frames):
         reset = False
         count = 0
         tracker = None
+        workspace = None
+        cube_model = mesh is not None and mesh.resolve() == DEFAULT_MESH.resolve()
+        try:
+            profile_rgb = profile.get_stream(rs.stream.color).as_video_stream_profile()
+            workspace = TrainingWorkspace.from_camera(serial, profile_rgb.intrinsics)
+        except (OSError, ValueError, KeyError) as exc:
+            print(f"训练区标注不可用：{exc}", flush=True)
+        if workspace is not None:
+            print("黄色框为右臂 Student 训练时的方块中心摆放区，十字为区域中心。", flush=True)
+        automatic = cube_model and workspace is not None
+        search = None
+        if mesh:
+            print("自动查找黄框内的黑块。" if automatic else "按 R 圈选目标并回车确认。", flush=True)
         with tempfile.TemporaryDirectory(prefix="brian-pose-") as tmp:
             while True:
                 f = align.process(pipeline.wait_for_frames(5000))
@@ -129,28 +156,40 @@ def run(serial, mesh, frames):
                 intr = color.profile.as_video_stream_profile().intrinsics
                 K = np.array([[intr.fx, 0, intr.ppx], [0, intr.fy, intr.ppy], [0, 0, 1]], dtype=np.float32)
                 vis = bgr.copy()
-                if reset and mesh:
-                    mask = polygon_mask(bgr)
+                measured_center = None
+                mask = None
+                if automatic and not registered:
+                    search = search or BlackCubeSearch(workspace, K)
+                    mask = search.find(bgr, z)
+                elif reset and mesh:
+                    selection = bgr.copy()
+                    if workspace is not None:
+                        workspace.draw(selection)
+                    mask = polygon_mask(selection)
                     reset = False
-                    if mask is not None:
-                        if tracker is None:
-                            tracker = Tracker(mesh, tmp)
-                        try:
-                            vis = tracker.step(bgr, z, K, mask)
-                            registered = True
-                        except ValueError as exc:
-                            print(exc, flush=True)
-                            registered = False
-                elif registered:
+                if mask is not None or registered:
+                    tracker = tracker or Tracker(mesh, tmp)
                     try:
-                        vis = tracker.step(bgr, z, K)
+                        pose = tracker.estimate_pose(bgr, z, K, mask)
+                        if automatic:
+                            if mask is None:
+                                depth_support(pose, z, K)
+                            else:
+                                search.verify(pose, mask, z)
+                        vis = tracker.draw(bgr, K, pose)
+                        measured_center = pose[:3, 3]
+                        registered = True
                     except ValueError as exc:
-                        registered = False
                         print(exc, flush=True)
+                        registered = False
+                if workspace is not None:
+                    workspace.draw(vis, measured_center if cube_model else None)
                 depth_vis = cv2.applyColorMap((np.clip(z / 1.5, 0, 1) * 255).astype(np.uint8), cv2.COLORMAP_TURBO)
                 depth_vis[z <= 0] = 0
                 center = z[z.shape[0]//2, z.shape[1]//2]
                 status = "6D pose" if registered else ("R: select object" if mesh else "RGB-D input")
+                if automatic and not registered:
+                    status = "Auto: looking for black cube"
                 cv2.putText(vis, status, (10, 24), cv2.FONT_HERSHEY_SIMPLEX, .65, (0,255,0), 2)
                 cv2.putText(depth_vis, f"Depth 0-1.5m | center {center:.3f} m", (10,24), cv2.FONT_HERSHEY_SIMPLEX, .6, (255,255,255), 2)
                 cv2.imshow(WINDOW, np.hstack((vis, depth_vis)))
@@ -160,7 +199,7 @@ def run(serial, mesh, frames):
                     print(f"{serial}: RGB-D {z.shape[1]}x{z.shape[0]}, valid depth={np.count_nonzero(z)}", flush=True)
                 if key in (27, ord("q")) or cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1 or count == frames:
                     break
-                reset = key in (ord("r"), ord("R")) and bool(mesh)
+                reset = key in (ord("r"), ord("R")) and bool(mesh) and not automatic
     finally:
         pipeline.stop()
         cv2.destroyAllWindows()
@@ -182,7 +221,7 @@ def main():
         print(f"跟踪模型：{mesh.name}")
     if mesh and not mesh.is_file():
         raise ValueError(f"找不到模型文件 {mesh}")
-    print("按 Q/Esc 退出。有模型时按 R，点击目标轮廓顶点，回车开始估计。", flush=True)
+    print("按 Q/Esc 退出。", flush=True)
     run(serial, mesh, args.frames)
 
 

@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -eo pipefail
+cd "$(dirname "$(realpath "$0")")/.."
+unset PYTHONPATH PYTHONHOME VIRTUAL_ENV LD_LIBRARY_PATH
+source dual_arm_teleop/config/local.env
+source .foundationpose/tools/preview_env.sh
+export CUDA_CACHE_DISABLE=1 MUJOCO_GL=egl
+export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 OPENCV_FOR_THREADS_NUM=1
+export PYTHONPATH="$PWD:$PWD/.foundationpose/tools:$PWD/dual_arm_teleop/scripts:$PYTHONPATH"
+exec .foundationpose/preview-env/bin/python -m sim.piper_fast_grasp.student_observe "$@"

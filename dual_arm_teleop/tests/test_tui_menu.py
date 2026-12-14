@@ -1,7 +1,7 @@
 import os
 from pathlib import Path
 import shutil
-import subprocess
+import pexpect
 import sys
 import tempfile
 import unittest
@@ -21,16 +21,56 @@ class TuiMenuTest(unittest.TestCase):
             work = base / "dual_arm_teleop"
             work.mkdir()
             stub = work / "teleop"
-            stub.write_text('#!/bin/sh\necho "$*" >> calls\n')
+            stub.write_text('#!/bin/sh\necho "$*" >> calls\necho "driver $*"\n')
             stub.chmod(0o755)
-            preview = base / ".foundationpose" / "preview"
-            preview.parent.mkdir()
-            preview.write_text('#!/bin/sh\necho preview >> calls\n')
-            preview.chmod(0o755)
-            subprocess.run([base / "tui"], input="1\n2\n1\n2\nb\n3\nq\n",
-                           text=True, capture_output=True, check=True, timeout=5)
+            with pexpect.spawn(str(base / "tui"), encoding="utf-8", timeout=5,
+                               env=dict(os.environ, XDG_STATE_HOME=tmp)) as menu:
+                for choice in ("1", "2", "2", "1"):
+                    menu.expect_exact("选择 >")
+                    menu.sendline(choice)
+                menu.expect_exact("driver right follower --require-up")
+                menu.expect_exact("right follower 已退出")
+                menu.expect_exact("选择 >")
+                menu.sendline("q")
+                menu.expect(pexpect.EOF)
             self.assertEqual((work / "calls").read_text().splitlines(),
-                             ["right activate", "right follower --require-up", "right leader --require-up", "preview"])
+                             ["right activate", "right leader --require-up", "right follower --require-up"])
+
+    def test_live_logs_detach_deploy_reattach_and_stop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            for name in ("dual_arm_teleop", "scripts"):
+                (base / name).mkdir()
+            shutil.copy2(ROOT.parent / "tui", base / "tui")
+            follower = base / "dual_arm_teleop/teleop"
+            follower.write_text('#!/bin/sh\necho $$ >> followers\necho starting-up\nsleep .3\necho feedback-ready >&2\nexec sleep 30\n')
+            deploy = base / "scripts/student_right"
+            deploy.write_text('#!/bin/sh\nkill -0 "$BRIAN_TUI_FOLLOWER_PID" && echo "$BRIAN_TUI_FOLLOWER_PID" >> sessions\n')
+            for tool in (follower, deploy):
+                tool.chmod(0o755)
+            with pexpect.spawn(str(base / "tui"), encoding="utf-8", timeout=5,
+                               env=dict(os.environ, XDG_STATE_HOME=tmp)) as menu:
+                def choose(key):
+                    menu.expect_exact("选择 >")
+                    menu.sendline(key)
+                choose("2")
+                choose("1")
+                menu.expect_exact("starting-up")
+                menu.expect_exact("feedback-ready")
+                menu.send("b")
+                choose("5")
+                choose("5")
+                choose("2")
+                choose("1")
+                menu.expect_exact("feedback-ready")
+                menu.sendcontrol("c")
+                menu.expect_exact("right follower 已停止")
+                choose("q")
+                menu.expect(pexpect.EOF)
+            pid = (follower.parent / "followers").read_text().strip()
+            self.assertEqual((follower.parent / "sessions").read_text().splitlines(), [pid, pid])
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(pid), 0)
 
     def test_activation_and_read_only_role_checks(self):
         env = dict(NERO_TELEOP_SCOPE="right", NERO_RIGHT_LEADER_CAN="can1",

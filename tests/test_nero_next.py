@@ -1,0 +1,228 @@
+"""Offline-only protocol, continuity and end-to-end tests for the right NERO."""
+from contextlib import nullcontext
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+import socket
+import struct
+import tempfile
+import unittest
+
+import h5py
+import numpy as np
+
+from next_nero import cli
+from next_nero.guide import accepted, cue
+from next_nero.pipeline import Monitor, Recording, inspect_file, profile, train_model
+from next_nero.stream import Decoder, GAIN, MOTOR_IDS, PERIOD, RAD
+from student_feedback import JOINT_IDS, JS_TARGETS, MIT_TARGETS
+
+
+def packets(k, mode):
+    pos = [(i+1)*1000 + (i+1)*k for i in range(7)] + [0]
+    for j, ident in enumerate(JOINT_IDS):
+        yield ident, struct.pack(">ii", *pos[j*2:j*2+2])
+    for j, ident in enumerate(MOTOR_IDS):
+        yield ident, struct.pack(">hhi", 0, (-1)**j*(j*100+180+k%70), 0)
+    if mode == "mit":
+        for j, ident in enumerate(MIT_TARGETS):
+            yield ident, struct.pack(">H6x", 33000+j*30+k)
+    else:
+        yield 0x151, bytes((1, 1, 100, 0xad, 0, 0, 0, 0))
+        for j, ident in enumerate(JS_TARGETS):
+            yield ident, struct.pack(">ii", *[v+20 for v in pos[j*2:j*2+2]])
+
+
+def samples(decoder, start=0, stop=100, mode="mit", omit=()):
+    result = []
+    for k in range(start, stop):
+        for j, (ident, data) in enumerate(packets(k, mode)):
+            if ident not in omit:
+                sample = decoder.feed((k+1)*PERIOD+j*50000, ident, data)
+                if sample is not None:
+                    result.append(sample)
+    return result
+
+
+class NextTest(unittest.TestCase):
+    def test_guide_loop(self):
+        for n, idx, remaining, frame in [(0, 0, 7, 200), (699, 0, 1, 374),
+                                         (700, 1, 7, 375), (1400, 2, 8, 550),
+                                         (2200, 3, 8, 750), (2999, 3, 1, 949),
+                                         (3000, 0, 7, 200)]:
+            step = cue(n)
+            self.assertEqual((step["index"], step["remaining"], step["frame"]),
+                             (idx, remaining, frame))
+        self.assertEqual(cue(2999)["following"], cue(3000)["name"])
+        self.assertEqual(cue(3000)["lap"], 2)
+
+    def test_offline_preview(self):
+        args = SimpleNamespace(action="preview", mode="mit", root=Path("."), text=False, seconds=None)
+        with patch.object(cli, "listen") as listen, patch.object(cli, "Recording") as log, \
+                patch.object(cli, "keyboard", return_value=nullcontext(None)), \
+                patch.object(cli, "Guide") as gui:
+            window = gui.return_value.__enter__.return_value
+            window.key.side_effect = (b"r", b"r", b"q")
+            cli.execute(args)
+            self.assertEqual([c.args[3] for c in window.show.call_args_list],
+                             ["preview_pause", "preview"])
+            listen.assert_not_called()
+            log.assert_not_called()
+
+    def guided_recording(self, rows, keys):
+        args = SimpleNamespace(action="record", mode="mit", text=False, seconds=None)
+        meta = profile("mit", "fixture")
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(cli, "keyboard", return_value=nullcontext(None)), \
+                patch.object(cli.sys.stdin, "isatty", return_value=True), \
+                patch.object(cli, "listen", return_value=rows), patch.object(cli, "Guide") as gui:
+            window = gui.return_value.__enter__.return_value
+            window.key.side_effect = [keys.get(i) for i in range(len(rows))]
+            cli.observe(args, Path(tmp), meta)
+            reports = [c.args[1:4] for c in window.show.call_args_list]
+            path, = Path(tmp).glob("data/*.h5")
+            inspect_file(path, meta)
+            with h5py.File(path) as f:
+                episodes = [ep["joint_pos/timestamps"][:] for ep in f.values()]
+            return reports, episodes
+
+    def test_guide_follows_recording(self):
+        rows = samples(Decoder("mit"), stop=200)
+        rows[55:58] = [None]*3
+        keys = {0:b"r", 60:b"r", 80:b"r", 150:b"q"}
+        reports, episodes = self.guided_recording(rows, keys)
+        self.assertEqual(reports[55:58], [(55, "mit", "missing")]*3)
+        self.assertEqual(reports[60:80], [(55, "mit", "pause")]*20)
+        self.assertEqual(reports[-1], (125, "mit", "record"))
+        self.assertEqual(list(map(len, episodes)), [55, 70])
+
+    def test_guide_does_not_wait_for_first_history_window(self):
+        rows = samples(Decoder("mit"), stop=250)
+        reports, episodes = self.guided_recording(
+            rows, {0:b"r", 20:b"r", 40:b"r", 110:b"r", 130:b"r", 190:b"q"})
+        self.assertEqual([r[0] for r in reports[:20]], list(range(1, 21)))
+        self.assertEqual(reports[20], (0, "mit", "pause"))
+        self.assertEqual([r[0] for r in reports[40:110]], list(range(1, 71)))
+        self.assertEqual([r[0] for r in reports[130:190]], list(range(71, 131)))
+        self.assertEqual(list(map(len, episodes)), [70, 60])
+
+    def test_guide_sends_state_changes_immediately(self):
+        from next_nero.guide import Guide
+        import json
+        with Guide(False) as guide:
+            guide.sock, listener = socket.socketpair(type=socket.SOCK_SEQPACKET)
+            with listener:
+                listener.settimeout(.1)
+                for i, state in enumerate(("ready", "record", "pause", "record", "complete")):
+                    guide.show(i*.005, i, "mit", state, 100.)
+                    self.assertEqual(json.loads(listener.recv(256))[2], state)
+
+    def test_wait_after_each_action_including_loop(self):
+        starts = [0, 900, 1800, 2800, 3800]
+        rows = samples(Decoder("mit"), stop=4705)
+        keys = {i:b"r" for i in starts}
+        keys[4700] = b"q"
+        reports, episodes = self.guided_recording(rows, keys)
+        self.assertEqual(list(map(len, episodes)), [700, 700, 800, 800, 700])
+        for i, (start, stamps, end) in enumerate(zip(starts, episodes, [700,1400,2200,3000,3700])):
+            stop = start+len(stamps)
+            self.assertEqual((stamps[0], stamps[-1]), (rows[start][0], rows[stop-1][0]))
+            self.assertEqual(reports[start][2], "record")
+            self.assertEqual(reports[start+3][0], end-len(stamps)+4)
+            self.assertEqual(reports[stop-1:stop+200], [(end, "mit", "complete")]*201)
+            done = cue(end, complete=True)
+            self.assertEqual((done["index"], done["remaining"], done["fraction"]), (i%4, 0, 1))
+            self.assertEqual(done["frame"], cue(end-1)["frame"])
+            self.assertEqual(done["following"], cue(end)["name"])
+
+    def test_resume_close_to_boundary(self):
+        rows = samples(Decoder("mit"), stop=1650)
+        rows[690:700] = [None]*10
+        reports, episodes = self.guided_recording(rows, {0:b"r", 800:b"r", 1600:b"q"})
+        self.assertEqual(list(map(len, episodes)), [690, 50, 700])
+        self.assertEqual(reports[748], (699, "mit", "record"))
+        self.assertEqual(reports[749:800], [(700, "mit", "complete")]*51)
+        self.assertEqual(reports[-1], (1400, "mit", "complete"))
+
+    def test_listen_standard_data_filters(self):
+        from next_nero.stream import WATCH, listen
+        with patch("next_nero.stream.socket.socket") as factory:
+            bus = factory.return_value.__enter__.return_value
+            bus.recvmsg.side_effect = socket.timeout
+            stream = listen("fixture", Decoder("mit"))
+            self.assertIsNone(next(stream))
+            stream.close()
+            data, = [args[2] for args, _ in bus.setsockopt.call_args_list
+                     if args[:2] == (socket.SOL_CAN_RAW, socket.CAN_RAW_FILTER)]
+            masks = dict(struct.iter_unpack("=II", data))
+            self.assertEqual(set(masks), WATCH)
+            for mask in masks.values():
+                self.assertFalse(mask & socket.CAN_ERR_FLAG)
+                self.assertEqual(mask, 0xC00007FF)
+
+    def test_read_both_command_modes(self):
+        for mode in ("mit", "js"):
+            rows = samples(Decoder(mode), mode=mode)
+            self.assertEqual(len(rows), 97)
+            t, a = rows[0]
+            self.assertEqual(t, 4*PERIOD)
+            self.assertEqual(a.shape, (5, 7))
+            np.testing.assert_allclose(a[0], np.arange(1,8)*1002*RAD, atol=1e-7)
+            np.testing.assert_allclose(a[1], np.arange(1,8)*100*RAD, atol=1e-7)
+            np.testing.assert_allclose(a[4], [(-1)**j*(.182+j*.1) for j in range(7)], atol=1e-6)
+            np.testing.assert_allclose(a[3], a[4]*GAIN, atol=1e-6)
+            target = ((33002+np.arange(7)*30)*25/65535-12.5 if mode == "mit" else a[0]+20*RAD)
+            np.testing.assert_allclose(a[2], target, atol=1e-6)
+
+    def test_missing_or_wrong_mode(self):
+        for missing in [JOINT_IDS[-1], MOTOR_IDS[4], MIT_TARGETS[2]]:
+            self.assertFalse(samples(Decoder("mit"), omit=[missing]))
+        self.assertFalse(samples(Decoder("mit"), mode="js"))
+        self.assertFalse(samples(Decoder("js"), mode="mit"))
+        self.assertFalse(samples(Decoder("js"), mode="js", omit=[0x151]))
+        d = Decoder("mit")
+        samples(d, stop=30)
+        self.assertLessEqual(len(samples(d, 30, 80, omit=[MOTOR_IDS[3]])), 2)
+        self.assertFalse(samples(d, 80, 110, mode="js"))
+        self.assertTrue(samples(d, 110, 160))
+
+    def test_record_train_reload_and_stream(self):
+        from factr2_next.inference.offline_eval import predict_sequence
+        from next_nero.stream import FIELDS
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            meta = profile("mit", "fixture")
+            log = Recording(root/"demo.h5", meta)
+            rows = samples(Decoder("mit"), stop=360)
+            for row in rows[:15]:
+                log.add(*row)
+            self.assertEqual(accepted(log), 0)
+            log.pause()
+            for row in rows[15:192]+rows[210:]:
+                log.add(*row)
+            self.assertEqual(accepted(log), 324)
+            log.close()
+            self.assertEqual(log.dropped, 15)
+            self.assertEqual(inspect_file(log.path, meta), (324,226))
+            with self.assertRaises(ValueError):
+                inspect_file(log.path, profile("js", "fixture"))
+            with h5py.File(log.path) as f:
+                self.assertEqual(len(f), 2)
+                arrays = {k:f["ep_0000"][k]["data"][:] for k in FIELDS}
+            run = train_model([log.path], root/"models", meta, 1, "cpu")
+            with self.assertRaises(ValueError):
+                Monitor(run, profile("mit", "other"))
+            monitor = Monitor(run, meta)
+            pred, measured = predict_sequence(monitor.loaded, arrays)
+            res = [monitor.update(*row) for row in rows[15:192]]
+            self.assertTrue(all(x is None for x in res[:49]))
+            np.testing.assert_allclose(np.stack(res[49:]), measured-pred, atol=1e-6)
+            self.assertIsNone(monitor.update(*rows[210]))
+            with h5py.File(log.path, 'r+') as f:
+                f["ep_0000/joint_pos/timestamps"][4] += 1
+            with self.assertRaises(ValueError):
+                inspect_file(log.path, meta)
+
+
+if __name__ == "__main__":
+    unittest.main()

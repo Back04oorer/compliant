@@ -18,6 +18,8 @@ HOLD = .25
 
 
 class FastGraspEnv(gym.Env):
+    hold_seconds = HOLD
+    episode_steps = 200
     lift_target = LIFT
     measure_grasp = False
     require_inner_contact = False
@@ -151,6 +153,9 @@ class FastGraspEnv(gym.Env):
         mujoco.mj_comPos(m, r)
         return .025*(action[4]+1)
 
+    def _action_goal(self, action):
+        return self._command(action)
+
     def _on_inner_pad(self, finger, contact):
         # Both URDF fingers have their flat gripping face at local z=0,
         # with the outward normal along local -Z. The sites are at (0,-.009,0).
@@ -200,7 +205,7 @@ class FastGraspEnv(gym.Env):
         a = np.asarray(action, dtype=float)
         if a.shape != (5,) or not np.isfinite(a).all():
             raise ValueError('Expected five finite action values')
-        jaw_goal = self._command(np.clip(a, -1., 1.))
+        jaw_goal = self._action_goal(np.clip(a, -1., 1.))
         m, d = self.model, self.data
         h = m.opt.timestep
         peak, excess, lift = 0., 0., 0.
@@ -240,7 +245,7 @@ class FastGraspEnv(gym.Env):
                 self.hold_time += h
             else:
                 self.anchor, self.hold_time = None, 0.
-            if self.hold_time >= HOLD:
+            if self.hold_time + 1e-10 >= self.hold_seconds:
                 success = True
                 break
         if any(w.number for w in d.warning) or not np.isfinite(d.qpos).all():
@@ -254,7 +259,7 @@ class FastGraspEnv(gym.Env):
                   - .3*DT - .12*excess + 10*success - 3*lost)
         self.best_distance, self.best_lift = near, high
         terminated = success or lost
-        truncated = self.steps >= 200 and not terminated
+        truncated = self.steps >= self.episode_steps and not terminated
         self.done = terminated or truncated
         info = dict(success=success, lost=lost, bilateral=grip, supported=supported,
                     touched_both=self.touched_both, best_alignment_m=near, best_lift_m=high,

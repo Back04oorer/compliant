@@ -1,0 +1,176 @@
+"""Route Student actions over the existing right follower and record their observed feedback."""
+from contextlib import contextmanager
+from dataclasses import asdict
+from datetime import datetime
+import json
+from pathlib import Path
+import sys
+import time
+from uuid import uuid4
+
+import numpy as np
+
+from piper_nero_teleop.student_receipt import TIMED_ARM_GAP, TIMED_WIDTH_GAP
+from student_start_pose import StartPath
+from student_joint_limits import check_limits
+
+
+@contextmanager
+def trial_log(root):
+    import rosbag2_py
+    from rclpy.serialization import serialize_message
+    from std_msgs.msg import String
+    root.mkdir(parents=True, exist_ok=True)
+    folder = root / (datetime.now().strftime("%Y%m%d_%H%M%S_")+uuid4().hex[:8])
+    writer = rosbag2_py.SequentialWriter()
+    writer.open(rosbag2_py.StorageOptions(uri=str(folder), storage_id="mcap"),
+                rosbag2_py.ConverterOptions("", ""))
+    topic = "/right/student/trial"
+    try:
+        writer.create_topic(rosbag2_py.TopicMetadata(id=1, name=topic, type="std_msgs/msg/String",
+                                                    serialization_format="cdr"))
+        def record(event, **fields):
+            fields.update(event=event, monotonic=time.monotonic())
+            data = serialize_message(String(data=json.dumps(fields, allow_nan=False)))
+            writer.write(topic, data, time.time_ns())
+        print(f"Student MCAP {folder}", file=sys.stderr, flush=True)
+        yield record
+    finally:
+        writer.close()
+
+
+class PolicyJS:
+    def __init__(self, read, publish, path, record):
+        self.read, self.publish, self.path, self.record = read, publish, path, record
+        self.active = False
+        self.paused_target = None
+        self.timed = False
+        self.last_js_command = None
+
+    def wait_mode(self, js, sent_at):
+        deadline = time.monotonic()+.25
+        while time.monotonic() < deadline:
+            state = self.read()
+            confirmed = state.js_ready if js else state.ready
+            if confirmed and state.stamp >= sent_at:
+                return state
+            time.sleep(.003)
+        raise ValueError("CAN 未确认 JS 模式" if js else "CAN 未确认 MIT 保持")
+
+    def enter(self, profile=None):
+        if self.active:
+            raise ValueError("JS 已接入")
+        state = self.read()
+        check_limits(state.q)
+        if not state.ready or max(map(abs, state.qd)) > .1:
+            raise ValueError("需要静止的 MIT 保持反馈")
+        if profile not in (None, "under2s_spatial_03", "open_first_followup"):
+            raise ValueError("未知 Student 控制配置")
+        self.timed = profile is not None
+        seed = [*state.q, state.width]
+        if self.timed and self.paused_target is not None:
+            # Still require the previous hold to be within tracking bounds.
+            self.check_segment(state, self.paused_target)
+            seed[7] = self.paused_target[7]
+            self.check_segment(state, seed)
+        self.active = True  # Also clean up if a receipt is lost after transmission.
+        self.last_js_command = None
+        sent_at = time.monotonic()
+        self.publish(seed, state.stamp, state, mode="timed_js" if self.timed else "js")
+        self.last_js_command = (seed, sent_at)
+        entered = self.wait_mode(True, sent_at)
+        self.record("js_confirmed", profile=profile, feedback=asdict(entered))
+        return seed if self.timed else [*entered.q, entered.width]
+
+    def hold(self, reason="指令桥关闭", *, keep_target=False):
+        if self.active:
+            state = self.read()
+            if keep_target:
+                if not state.js_ready or self.last_js_command is None:
+                    raise ValueError("无法保留目标：缺少当前 JS 模式或已回执的目标")
+                target, sent_at = self.last_js_command
+                if time.monotonic()-sent_at >= .35:  # follower JS watchdog interval
+                    raise ValueError("末条 JS 指令已过期，不能用于暂停保持")
+                self.check_segment(state, target)
+            else:
+                target = [*state.q, state.width]
+            sent_at = time.monotonic()
+            self.publish(target, state.stamp, state, mode="timed_mit" if self.timed else "mit")
+            held = self.wait_mode(False, sent_at)
+            self.paused_target = target.copy() if self.timed and keep_target else None
+            self.active = False
+            self.last_js_command = None
+            self.record("mit_confirmed", reason=reason, target=target, kept_js_target=keep_target,
+                        feedback=asdict(held))
+            if keep_target:
+                print(f"MIT 保持已确认，沿用末条七轴目标，夹爪目标 {1000*target[7]:.2f} mm，"
+                      f"反馈 {1000*held.width:.2f} mm。", file=sys.stderr, flush=True)
+
+    def check_segment(self, state, target):
+        target = np.asarray(target, dtype=float)
+        arm_gap = TIMED_ARM_GAP if self.timed else .0125
+        jaw_gap = TIMED_WIDTH_GAP if self.timed else .0025
+        if target.shape != (8,) or not np.isfinite(target).all():
+            raise ValueError("JS 目标必须包含八个有限数值")
+        errors = np.abs(target[:7]-state.q)
+        axis = int(np.argmax(errors))
+        jaw_error = abs(target[7]-state.width)
+        if errors[axis] > arm_gap or jaw_error > jaw_gap:
+            raise ValueError(f"JS 目标超出最新反馈的小步范围：J{axis+1} 差 {errors[axis]:.4f} rad"
+                             f"（上限 {arm_gap:.4f}），夹爪差 {jaw_error*1000:.2f} mm"
+                             f"（上限 {jaw_gap*1000:.2f}）")
+        self.path.sweep(np.array(state.q), target[:7], state.width, target[7])
+
+    def target(self, request):
+        state = self.read()
+        if not self.active or not state.js_ready:
+            raise ValueError("策略 JS 模式丢失，禁止重发旧动作")
+        target = list(request["target"])
+        try:
+            self.check_segment(state, target)
+        except ValueError as exc:
+            self.record("target_rejected", reason=str(exc), feedback=asdict(state), **request)
+            raise
+        if self.timed and abs(target[7]-self.last_js_command[0][7]) > .00320001:
+            raise ValueError("夹爪目标超过训练单周期的 3.2 mm")
+        sent_at = time.monotonic()
+        if self.publish(target, request["image_time"], state, mode="timed_js" if self.timed else "js") is False:
+            self.record("target_skipped", reason="视觉帧在发送前过期",
+                        image_time=request["image_time"], phase=request.get("phase"),
+                        action_id=request.get("action_id"))
+            return "wait_for_pose"
+        # publish returns only after the follower acknowledges this exact waypoint.
+        self.last_js_command = (target, sent_at)
+        self.record("target_accepted", feedback=asdict(state), **request)
+
+
+def policy_pipe(read, publish, source, output):
+    root = Path(__file__).resolve().parents[1]/"runs/student_js"
+    with trial_log(root) as record:
+        policy = PolicyJS(read, publish, StartPath(reserve_cube=False), record)
+        print("READY", file=output, flush=True)
+        try:
+            for line in source:
+                req = json.loads(line)
+                op = req["op"]
+                result = None
+                if op == "start":
+                    result = policy.enter(req.get("profile"))
+                elif op == "target":
+                    result = policy.target(req)
+                elif op == "hold":
+                    policy.hold(req["reason"], keep_target=req.get("keep_target") is True)
+                elif op == "observe":
+                    record("observation", feedback=asdict(read()), **req)
+                else:
+                    raise ValueError("未知策略请求")
+                print(json.dumps({"ok": True, "result": result}), file=output, flush=True)
+        except Exception as exc:
+            record("fault", reason=str(exc))
+            raise
+        finally:
+            try:
+                policy.hold()
+            except Exception as exc:
+                record("hold_unconfirmed", reason=str(exc))
+                raise

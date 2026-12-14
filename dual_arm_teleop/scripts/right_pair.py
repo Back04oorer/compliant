@@ -24,12 +24,14 @@ COMMAND = "/slave_right/joint_cmd_mux/output"
 SELECTED = "/slave_right/joint_cmd_mux/selected"
 
 
-def local_controllers():
+def local_controllers(*, process_group=None):
     """Also find drivers that own a CAN device but are still starting or use another ROS domain."""
     controllers = set()
     for proc in Path("/proc").glob("[0-9]*"):
         try:
             if (proc / "comm").read_text().strip() != "nero_ctrl_node":
+                continue
+            if process_group is not None and os.getpgid(int(proc.name)) != process_group:
                 continue
             args = os.fsdecode((proc / "cmdline").read_bytes()).split("\0")
             ns = next((word.removeprefix("__ns:=") for word in args if word.startswith("__ns:=")), "")

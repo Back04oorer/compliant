@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -eo pipefail
+cd "$(dirname "$(realpath "$0")")/.."
+# Keep ROS Jazzy's Python environment out of the GPU preview subprocess.
+if [[ "${1:-}" =~ ^(deploy|bridge|start-pose|check-start-path)$ ]]; then
+    source dual_arm_teleop/config/local.env
+    unset PYTHONPATH PYTHONHOME VIRTUAL_ENV LD_LIBRARY_PATH
+    source /opt/ros/jazzy/setup.bash
+    source dual_arm_teleop/install/local_setup.bash
+    export PYTHONPATH="$PWD/dual_arm_teleop/scripts:${PYTHONPATH:-}"
+    if [[ "$1" == deploy ]]; then exec /usr/bin/python3 scripts/student_deploy.py; fi
+    exec /usr/bin/python3 scripts/student_right_bridge.py "$1"
+fi
+[[ "${1:-}" == preview ]] || exit 2
+shift
+unset PYTHONPATH PYTHONHOME VIRTUAL_ENV LD_LIBRARY_PATH
+source dual_arm_teleop/config/local.env
+source .foundationpose/tools/preview_env.sh
+export CUDA_CACHE_DISABLE=1
+export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 OPENCV_FOR_THREADS_NUM=1
+export PYTHONPATH="$PWD:$PWD/.foundationpose/tools:$PWD/dual_arm_teleop/scripts:$PYTHONPATH"
+exec .foundationpose/preview-env/bin/python -m sim.piper_fast_grasp.student_right "$@"

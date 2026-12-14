@@ -67,6 +67,8 @@ from piper_nero_teleop.gripper_haptic import (
     spring_align_result,
     spring_hold_result,
 )
+from piper_nero_teleop.student_receipt import TIMED_ARM_GAP, TIMED_HOLD_PREFIX, TIMED_JS_PREFIX, TIMED_PROBE_PREFIX
+from piper_nero_teleop.student_receipt import COMMAND_PREFIX, JS_PREFIX, JS_PROBE_PREFIX, MIT_HOLD_PREFIX, PROBE_PREFIX, RECEIPT_TOPIC
 from piper_nero_teleop.gripper_width import (
     follower_to_master_opening,
     master_to_follower_opening,
@@ -827,6 +829,9 @@ class NeroCtrlNode(Node):
         self._latest_joint_stamp = 0.0
 
         self._command_lock = threading.Lock()
+        self._student_js_requested = False
+        self._student_js_timed = False
+        self._student_js_speed = None
         self._target_joint_positions = [0.0] * self.arm_joint_count
         self._target_gripper_opening = 0.0
         self._target_gripper_force = self.gripper_follow_force_default
@@ -921,6 +926,10 @@ class NeroCtrlNode(Node):
     def _init_arm(self):
         forced_firmware_version = _normalize_nero_firmware_profile(self.firmware_profile)
         config_kwargs = {"robot": "nero", "comm": "can", "channel": self.can_port}
+        if self.role == "follower" and self.get_namespace() == "/slave_right":
+            # Let the separate Student SocketCAN reader observe transmitted
+            # MIT targets. The driver's own socket still receives no TX echo.
+            config_kwargs["local_loopback"] = True
         if "NERO_CAN_BITRATE" in os.environ:
             config_kwargs["bitrate"] = int(os.environ["NERO_CAN_BITRATE"])
         if forced_firmware_version is not None:
@@ -1095,6 +1104,9 @@ class NeroCtrlNode(Node):
         return None
 
     def _setup_ros_interfaces(self):
+        self.student_receipt_pub = None
+        if self.role == "follower" and self.get_namespace() == "/slave_right":
+            self.student_receipt_pub = self.create_publisher(JointState, RECEIPT_TOPIC, HOT_QOS)
         self.joint_state_pub = self.create_publisher(JointState, "joint_states_single", HOT_QOS)
         self.arm_status_pub = self.create_publisher(AgxArmStatus, "arm_status", HOT_QOS)
         self.gripper_status_pub = self.create_publisher(GripperStatus, "gripper_status", HOT_QOS)
@@ -1979,6 +1991,25 @@ class NeroCtrlNode(Node):
         )
 
     def _joint_command_callback(self, msg: JointState):
+        if msg.header.frame_id.startswith((PROBE_PREFIX, JS_PROBE_PREFIX, TIMED_PROBE_PREFIX)):
+            if (self.student_receipt_pub is not None and self._check_can_control()
+                    and self.follower_control_mode == "mit_gravity" and not msg.name
+                    and not msg.position and not msg.velocity and not msg.effort):
+                self.student_receipt_pub.publish(msg)
+            return
+        timed = msg.header.frame_id.startswith((TIMED_JS_PREFIX, TIMED_HOLD_PREFIX))
+        js = msg.header.frame_id.startswith(JS_PREFIX)
+        if js or msg.header.frame_id.startswith(MIT_HOLD_PREFIX):
+            stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+            if (self.student_receipt_pub is None or self.follower_control_mode != "mit_gravity"
+                    or not self._check_can_control() or not -.02 <= time.time()-stamp <= .20
+                    or list(msg.name) != list(self.arm_joint_names) + [GRIPPER_JOINT_NAME]
+                    or len(msg.position) != 8 or not all(map(math.isfinite, msg.position))):
+                return
+            with self._state_lock:
+                if (not -.02 <= time.time()-self._latest_joint_stamp <= .15
+                        or max(abs(q-p) for q, p in zip(self._current_joint_positions, msg.position)) > (TIMED_ARM_GAP if timed else .024)):
+                    return
         positions = []
         for joint_name in self.arm_joint_names:
             if joint_name not in msg.name:
@@ -1998,12 +2029,17 @@ class NeroCtrlNode(Node):
                 gripper_force = float(msg.effort[index])
 
         with self._command_lock:
+            self._student_js_requested = js
+            self._student_js_timed = timed and js
             self._target_joint_positions = positions
             self._joint_command_received_at = time.monotonic()
             if GRIPPER_JOINT_NAME in msg.name:
                 self._target_gripper_opening = gripper_opening
                 self._target_gripper_force = gripper_force
                 self._gripper_command_received_at = self._joint_command_received_at
+
+        if msg.header.frame_id.startswith((COMMAND_PREFIX, JS_PREFIX, MIT_HOLD_PREFIX)) and self.student_receipt_pub is not None:
+            self.student_receipt_pub.publish(msg)
 
     def _leader_joint_state_command_callback(self, msg: JointState):
         positions = []
@@ -3202,6 +3238,15 @@ class NeroCtrlNode(Node):
             )
             return
         with self._command_lock:
+            if self._student_js_requested and time.monotonic()-self._joint_command_received_at > .35:
+                # Lost homing stream: discard its waypoint and hold fresh encoders.
+                with self._state_lock:
+                    if not -.02 <= time.time()-self._latest_joint_stamp <= .15:
+                        return
+                    self._target_joint_positions = list(self._current_joint_positions)
+                self._student_js_requested = False
+            student_js = self._student_js_requested
+            js_percent = (self.speed_percent if self._student_js_timed else 3) if student_js else None
             positions = list(self._target_joint_positions)
             gripper_opening = float(self._target_gripper_opening)
             gripper_force = float(self._target_gripper_force)
@@ -3296,7 +3341,20 @@ class NeroCtrlNode(Node):
                 except ValueError as exc:
                     self.get_logger().warn(str(exc), throttle_duration_sec=1.0)
 
-        if self.follower_control_mode == "mit_gravity":
+        if js_percent != self._student_js_speed:
+            if student_js:
+                self.agx_arm.set_speed_percent(js_percent)
+            else:
+                self.agx_arm.set_motion_mode("mit")
+                self.agx_arm.set_speed_percent(self.speed_percent)
+            self._student_js_speed = js_percent
+        if student_js:
+            # Auto mode-setting is disabled for the per-joint MIT hold.
+            # Use the SDK's normal JS sequence for each joint-position packet group.
+            self.agx_arm.set_motion_mode("js")
+            self.agx_arm.move_js(positions)
+            self._last_follower_target = list(positions)
+        elif self.follower_control_mode == "mit_gravity":
             self._send_follower_mit_hold(positions)
             self._last_follower_target = list(positions)
         elif arm_target_changed or arm_not_at_target:

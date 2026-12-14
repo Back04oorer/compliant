@@ -2,40 +2,125 @@
 set -eo pipefail
 cd "$(dirname "$(realpath "$0")")/dual_arm_teleop"
 
+follower_pid=
+follower_log=
+log_view_pid=
+stop_follower() {
+  [[ -n "$follower_pid" ]] || return 0
+  # An immediate exit can arrive before setsid has created the group.
+  kill -TERM -- "-$follower_pid" 2>/dev/null || kill -TERM "$follower_pid" 2>/dev/null || true
+  wait "$follower_pid" 2>/dev/null || true
+  follower_pid=
+  unset BRIAN_TUI_FOLLOWER_PID
+}
+close_log_view() {
+  if [[ -n "$log_view_pid" ]]; then
+    kill "$log_view_pid" 2>/dev/null || true
+    wait "$log_view_pid" 2>/dev/null || true
+    log_view_pid=
+  fi
+}
+trap 'close_log_view; stop_follower' EXIT
+trap 'exit 143' TERM HUP
+
+check_follower() {
+  if [[ -n "$follower_pid" ]] && ! kill -0 "$follower_pid" 2>/dev/null; then
+    echo "right follower 已退出。日志 $follower_log"
+    tail -n 8 "$follower_log"
+    stop_follower
+  fi
+}
+
+show_follower() {
+  check_follower
+  local lines=20 stop_requested=0 key read_status
+  if [[ -z "$follower_pid" ]]; then
+    local log_dir="${XDG_STATE_HOME:-$HOME/.local/state}/brian"
+    mkdir -p "$log_dir" || return 1
+    follower_log=$(mktemp "$log_dir/right-follower-XXXXXX.log") || return 1
+    setsid env PYTHONUNBUFFERED=1 ./teleop right follower --require-up </dev/null >"$follower_log" 2>&1 &
+    follower_pid=$!
+    export BRIAN_TUI_FOLLOWER_PID="$follower_pid"
+    lines=+1
+  fi
+  echo "right follower 实时日志 $follower_log"
+  echo '按 b 返回主菜单并保持 follower 运行，按 Ctrl+C 停止 follower。'
+  trap 'stop_requested=1' INT
+  tail -n "$lines" --follow --sleep-interval=.1 --pid="$follower_pid" "$follower_log" &
+  log_view_pid=$!
+  while kill -0 "$log_view_pid" 2>/dev/null && (( ! stop_requested )); do
+    if IFS= read -rsn1 -t .2 key; then
+      if [[ "$key" == [bB] ]]; then
+        close_log_view
+        trap - INT
+        echo '已返回主菜单，right follower 继续运行。'
+        return 0
+      fi
+    else
+      read_status=$?
+      if (( read_status == 1 )); then exit 0; fi
+    fi
+  done
+  close_log_view
+  if (( stop_requested )); then
+    stop_follower
+    echo 'right follower 已停止。'
+  else
+    stop_follower
+    echo "right follower 已退出。日志 $follower_log"
+  fi
+  trap - INT
+  return 1  # Stay in the teleop menu after a stop or driver exit.
+}
+
 main_menu() {
-  printf '\nBrian\n  1. 激活 CAN 口\n  2. teleop\n  3. FoundationPose 相机预览\n  q. 退出\n'
+  printf '\nBrian\n  1. 激活 CAN 口\n  2. teleop\n  3. FoundationPose 相机预览\n  4. 右从臂夹爪原始数据录制（MCAP）\n  5. 右从臂 Student 真机部署 · 先张爪版（50 Hz，M 回位 → RUN 确认 → N 每次 10 步或 G 连续 move_js，S 切回 MIT 保持末条七轴和夹爪目标）\n  6. 右从臂 Student 只读推理（不使能、不运动）\n  7. NEXT 右从臂外力矩估计（只读采集、训练、推理）\n  q. 退出\n'
 }
 
 teleop_menu() {
-  printf '\nteleop\n  1. right follower\n  2. right leader\n  b. 返回\n'
+  printf '\nteleop\n  1. right follower\n  2. right leader\n  3. NEXT 动作示范与录制（主从臂已运行时，仅读取）\n  b. 返回\n'
 }
+
+record_right_gripper() (
+  source /opt/ros/jazzy/setup.bash
+  source config/local.env
+  /usr/bin/python3 scripts/record_right_gripper.py --binding "${NERO_RIGHT_FOLLOWER_CAN:?}"
+)
 
 case "${1:-}" in
   --help|-h) main_menu; teleop_menu; exit 0 ;;
+  right-gripper) record_right_gripper; exit $? ;;
   "") ;;
   *) echo '用法：tui' >&2; exit 2 ;;
 esac
 
 while true; do
+  check_follower
   main_menu
   read -rp '选择 > ' choice || exit 0
   case "$choice" in
     1) ./teleop right activate || continue ;;
     2)
       while true; do
+        check_follower
         teleop_menu
         read -rp '选择 > ' choice || exit 0
         case "$choice" in
-          1) role=follower ;;
+          1) if show_follower; then break; fi; continue ;;
           2) role=leader ;;
+          3) ../scripts/nero_next record || true; continue ;;
           b|B) break ;;
           q|Q) exit 0 ;;
-          *) echo '请输入 1、2 或 b。'; continue ;;
+          *) echo '请输入 1、2、3 或 b。'; continue ;;
         esac
         ./teleop right "$role" --require-up || continue
       done ;;
     3) ../.foundationpose/preview || continue ;;
+    4) record_right_gripper || continue ;;
+    5) ../scripts/student_right deploy || continue ;;
+    6) ../scripts/student_observe || continue ;;
+    7) ../scripts/nero_next || continue ;;
     q|Q) exit 0 ;;
-    *) echo '请输入 1、2、3 或 q。' ;;
+    *) echo '请输入 1、2、3、4、5、6、7 或 q。' ;;
   esac
 done

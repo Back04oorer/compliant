@@ -21,6 +21,8 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import JointState
 from std_msgs.msg import String
+from std_srvs.srv import SetBool
+from piper_nero_teleop.student_receipt import JS_PREFIX, JS_PROBE_PREFIX, MIT_HOLD_PREFIX, PROBE_PREFIX
 
 
 HOT_QOS = QoSProfile(
@@ -113,6 +115,10 @@ class JointCmdMuxNode(Node):
         self.create_subscription(JointState, self.teleop_gripper_topic, self._on_teleop_gripper, HOT_QOS)
         self.create_subscription(JointState, self.policy_topic, self._on_policy, HOT_QOS)
         self.create_subscription(String, self.select_topic, self._on_select, LATCHED_QOS)
+        self.student_owns_route = False
+        self.student_return_timer = None
+        if self.get_namespace() == "/slave_right":
+            self.create_service(SetBool, "joint_cmd_mux/student_control", self._student_control)
 
         self._publish_selected(force=True)
         self.get_logger().info(
@@ -147,6 +153,46 @@ class JointCmdMuxNode(Node):
             return self.teleop_joint_topic
         return self.policy_topic
 
+    def _leader_active(self):
+        return self.count_publishers(self.teleop_joint_topic) or self.count_publishers(self.teleop_gripper_topic)
+
+    def _return_to_teleop(self):
+        if self._leader_active():
+            return
+        if self.student_return_timer is not None:
+            self.destroy_timer(self.student_return_timer)
+            self.student_return_timer = None
+        if self.student_owns_route:
+            self.latest_policy = self.latest_teleop_joint = self.latest_teleop_gripper = None
+            self.student_owns_route = False
+            self.selected_source = "teleop"
+            self._publish_selected(force=True)
+
+    def _student_control(self, request, response):
+        # Keep the follower's last setpoint across this switch. Replaying a
+        # cached policy or master position here could start an unplanned move.
+        if request.data:
+            if self._leader_active():
+                response.message = "请先停止 right leader，再接入 Student"
+                return response
+            if (self.student_return_timer is not None or self.count_publishers(self.policy_topic)
+                    or (self.selected_source != "teleop" and not self.student_owns_route)):
+                response.message = "右臂策略指令通道已被占用"
+                return response
+            self.selected_source = "policy"
+            self.student_owns_route = True
+            self.latest_policy = self.latest_teleop_joint = self.latest_teleop_gripper = None
+            self._publish_selected(force=True)
+        elif self.student_owns_route and self._leader_active():
+            if self.student_return_timer is None:
+                self.student_return_timer = self.create_timer(.2, self._return_to_teleop)
+            response.message = "right leader 正在发布；停止 leader 后会自动交还 teleop，follower 继续保持"
+        else:
+            self._return_to_teleop()
+            response.message = "Student 已退出，right follower 继续运行。"
+        response.success = True
+        return response
+
     def _on_select(self, msg: String) -> None:
         mode = _normalize_mode(msg.data)
         if mode is None:
@@ -162,6 +208,7 @@ class JointCmdMuxNode(Node):
             )
             return
         if mode != self.selected_source:
+            self.student_owns_route = False
             self.get_logger().info(
                 f"Switch selected source: {self.selected_source} -> {mode} ({self._selected_topic_text()})"
             )
@@ -180,6 +227,18 @@ class JointCmdMuxNode(Node):
             self._publish_latest_selected(reason="teleop_gripper")
 
     def _on_policy(self, msg: JointState) -> None:
+        if msg.header.frame_id.startswith((PROBE_PREFIX, JS_PROBE_PREFIX)):
+            # A probe carries no command and must never populate the policy cache.
+            if (self.get_namespace() == "/slave_right" and not msg.name and not msg.position
+                    and not msg.velocity and not msg.effort):
+                self.output_pub.publish(msg)
+            return
+        if self.student_return_timer is not None:
+            return
+        if msg.header.frame_id.startswith((JS_PREFIX, MIT_HOLD_PREFIX)):
+            if self.student_owns_route and self.selected_source == "policy" and self._is_fresh(msg):
+                self.output_pub.publish(msg)
+            return  # Never cache or replay a mode-changing command.
         self.latest_policy = _copy_joint_state(msg)
         if self.selected_source == "policy":
             self._publish_latest_selected(reason="policy")

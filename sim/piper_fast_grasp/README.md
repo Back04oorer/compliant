@@ -25,6 +25,33 @@ MUJOCO_GL=egl python3 -m sim.piper_fast_grasp.train --live --steps 512 --envs 1 
 
 需要浏览器回放时，在训练参数中加入 `--rollout-save-steps 512` 并安装 FFmpeg。已有 Pose 检查点可通过 `--resume` 续训，或通过演示脚本的 `--policy` 查看策略执行。
 
+### Brian 右臂的实测关节反馈 PPO
+
+本节和下一节使用 Legion 的实测摆位与本机夹爪标定 `config/student_right_gripper.json`。在项目根目录运行。此入口在 CPU MuJoCo 中按实测关节角计算 IK，与 TUI 的 G 共用关节和开度限速。策略第五维直接给出总开度。每个回合最多 12 秒，验收要求黑块相对静置位置抬升 0.20 m、双指内侧独立支撑、相对夹爪滑移不超过 3 mm，连续 1 秒。训练和验证使用按 30 Hz 更新的仿真位姿。实机使用 FoundationPose。
+
+```bash
+python -m sim.piper_fast_grasp.measured_ppo \
+  --parent outputs/pose_student/deployment_align_01/student.pt \
+  --layout runs/black_cube_placement_20261211_120023_brSe/measured.json \
+  --output outputs/pose_student/measured_ppo_new_run
+```
+
+每轮使用三个固定验证摆位选权重，结束后在记录摆位和八个独立摆位做确定性回放。`student.pt` 保存在本次训练目录。
+
+### 两秒内完成的黑块仿真实验
+
+从训练起姿的第一条动作开始计时，使用 50 Hz 策略和 1 kHz MuJoCo 物理步。方块抬高 20 cm 后，双指须独立支撑整整 1 秒。`timed_eval` 另外检查这 1 秒内方块在桌面坐标系的 XYZ 范围，三个方向跨度的向量长度须在 3 mm 内，且机械臂全程未碰桌、完成时间严格小于 2 秒。训练使用模拟相机位姿；两秒速率参数仅用于仿真。保存的 actor 独立预测位移、偏航和开度。
+
+在 `compliant` 下运行。环境依赖与上面的 MuJoCo PPO 相同。默认使用场景原始接触求解参数，`--spatial` 使用基于实测关节 FK 的观测并启用 16 次无滑移摩擦迭代。审计会对同一权重同时复测默认和 16 次迭代的结果。
+
+```bash
+python -m sim.piper_fast_grasp.timed_ppo --spatial \
+  --parent outputs/pose_student/d435_cube40_ik_01/student.pt \
+  --layout runs/black_cube_placement_20261211_120023_brSe/measured.json \
+  --output outputs/pose_student/my_timed_run
+python -m sim.piper_fast_grasp.timed_eval outputs/pose_student/my_timed_run
+```
+
 ### 快速抓稳并抬高 20 cm
 
 `Lift20Env` 使用同一 NERO 模型、25 维 pose 和关节观测、50 Hz 控制频率。物体初始高度取 reset 后静置的位置。两指与盒子的接触点都位于各自的内夹面轮廓内（容差 1.5 mm），接触法线与各自内夹面法线夹角不超过 30°。每侧合计法向力均超过 0.05 N 并连续保持 60 ms 时记录首次抓稳；成功要求仅靠双指支撑物体、抬高至少 20 cm，并在夹爪内稳定保持 0.25 s。

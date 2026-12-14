@@ -45,4 +45,6 @@ def load_actor(path):
         ckpt = torch.load(path, map_location='cpu')
         policy.load_state_dict(ckpt['policy'])
         policy.num_timesteps = ckpt['steps']
+        policy.lift_goal = ckpt.get('lift_goal')
+        policy.simulation_profile = ckpt.get('simulation_profile')
     return policy

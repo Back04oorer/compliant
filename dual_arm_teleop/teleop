@@ -21,6 +21,12 @@ if [[ ! -r install/local_setup.bash ]]; then
     echo '请先运行 ./scripts/build_ros2.sh --build-only' >&2
     exit 1
 fi
+# A policy driver and a teleop follower must never write to the same CAN bus.
+if [[ "$mode" == follower || "$mode" == pair ]]; then
+    mkdir -p "$HOME/.cache/agilx-teleop"
+    exec 9>"$HOME/.cache/agilx-teleop/follower.lock"
+    flock -n 9 || { echo '从臂驱动已被占用，请先退出已有的遥操作或部署驱动。' >&2; exit 1; }
+fi
 if [[ "$mode" == pair ]]; then
     exec /usr/bin/python3 scripts/right_pair.py
 fi
