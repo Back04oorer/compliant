@@ -1,6 +1,6 @@
 # 右臂 Student 只读推理
 
-在 Legion 图形桌面运行 `~/Brian/compliant/scripts/student_observe`，或新开 `~/Brian/tui` 选 **6**。菜单 5 是原有的运动部署程序。只读入口不会启动或停止 follower，不激活 CAN，也不会改变已有控制进程的状态。
+在 Legion 图形桌面运行 `~/Brian/compliant/scripts/student_observe`。旧版只读推理保留命令行入口。TopCam 策略预览请用 `tui → 9 → 3`。只读入口不会启动或停止 follower，不激活 CAN，也不会改变已有控制进程的状态。
 
 程序按 USB 序列号监听已在线的右从臂 CAN，使用与右臂标定匹配的顶视 D435i。无需先回位或启动遥操作。没有新鲜的七轴、夹爪或视觉反馈时不显示预测。相机不能同时被其他预览程序独占。
 
