@@ -147,10 +147,16 @@ def report(path, trial, grams, result):
             writer.writerow(dict(trial=trial, grams=grams, **row))
 
 
-def synthetic(geom, grams, count):
+def synthetic(geom, grams, count, *, inverted_1kg=False):
     # Inject a known 5% gain error into otherwise identical input histories.
     from .stream import GAIN
-    q = np.array([.25, -.5, .1, 1., -.4, .3, .2])
+    # The inverted-load visualization has gripper_base +X vertical and +Z horizontal.
+    # This pose supplies synthetic inputs only. Real trials always use measured angles.
+    if inverted_1kg:
+        q = np.array([.63767569, -.40337798, 2.28225921, 1.64787159,
+                      .22364912, -.27162440, -.34561279])
+    else:
+        q = np.array([.25, -.5, .1, 1., -.4, .3, .2])
     vals = np.zeros((count, len(KEYS), 7), np.float32)
     vals[:, 0] = vals[:, 2] = q
     vals[:, 3] = geom.gravity(q) + .95*geom.reference(q, grams)
@@ -159,6 +165,13 @@ def synthetic(geom, grams, count):
 
 
 def parameters(args):
+    if getattr(args, "inverted_1kg", False):
+        if args.grams is not None or args.point_mm is not None:
+            raise ValueError("--1kg 已指定质量与作用点。自定义时请去掉 --1kg")
+        args.grams = [1000.]
+        args.point_mm = [0., 0., 129.]
+        print("倒置砝码预设 · 圆盘在上，螺杆竖直向下。假设新增总质量为 1000 g，"
+              "重力线穿过模型夹点。129 mm 是模型估值，未实测。")
     if args.grams is None:
         args.grams = [100., 200.] if args.demo else [
             float(x) for x in input("各轮相对空载的新增总质量 (g)，空格分隔 › ").split()]
@@ -207,7 +220,7 @@ def run(args):
                 if key != "r":
                     continue
             try:
-                stamps, raw = (synthetic(geom, grams, count) if args.demo
+                stamps, raw = (synthetic(geom, grams, count, inverted_1kg=args.inverted_1kg) if args.demo
                                else capture(interface, count))
                 q = stable_pose(stamps, raw, baseline)
                 break
@@ -238,6 +251,8 @@ def main():
     parser = argparse.ArgumentParser(prog="./scripts/nero_next weights",
                                      description="右从臂 NEXT 静态砝码验证，每次运行验证一个姿态。")
     parser.add_argument("--demo", action="store_true", help="离线合成演示，不连接 CAN")
+    parser.add_argument("--1kg", dest="inverted_1kg", action="store_true",
+                        help="倒置砝码预设，总质量 1000 g，等效作用点为模型夹点 (0, 0, 129) mm")
     parser.add_argument("--grams", type=float, nargs="+", help="各轮相对空载的新增总质量 (g)")
     parser.add_argument("--point-mm", type=float, nargs=3, metavar=("X", "Y", "Z"),
                         help="gripper_base 下的作用点坐标 (mm)")

@@ -18,6 +18,23 @@ from next_nero import weights as w
 
 
 class WeightTests(unittest.TestCase):
+    def test_inverted_weight_preset(self):
+        args = w.argparse.Namespace(inverted_1kg=True, grams=None, point_mm=None, demo=False)
+        with patch("builtins.input", side_effect=AssertionError("unexpected prompt")):
+            geom = w.parameters(args)
+        self.assertEqual(args.grams, [1000.])
+        self.assertEqual(args.point_mm, [0., 0., 129.])
+        stamps, raw = w.synthetic(geom, 1000., 149, inverted_1kg=True)
+        q = w.stable_pose(stamps, raw)
+        ref = geom.reference(q, 1000.)
+        # Moving the center of mass along the vertical force line preserves all torques.
+        np.testing.assert_allclose(ref, w.Geometry([50., 0., 129.]).reference(q, 1000.), atol=1e-7)
+        np.testing.assert_allclose(ref, [0., 4.011, -1.166, -3.910, .438, 0., -1.633], atol=.001)
+        for mass, point in (([200.], None), (None, [0., 0., 120.])):
+            args.grams, args.point_mm = mass, point
+            with self.assertRaises(ValueError):
+                w.parameters(args)
+
     def test_torque_is_potential_energy_derivative(self):
         # Use FK only, independent of the Jacobian and the point-shift code.
         for point in ([0., 0., 0.], [15., -30., 143.]):
