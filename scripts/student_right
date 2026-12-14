@@ -4,7 +4,7 @@ cd "$(dirname "$(realpath "$0")")/.."
 if [[ "${1:-}" == deploy-mit ]]; then
     # Fail before homing on an incomplete or mismatched candidate installation.
     if [[ -f mit-student.sha256 ]]; then sha256sum -c --quiet mit-student.sha256; fi
-    echo "5a9954bbec79213ea7511a3dd09c6207d03f0c39782f34b88fdd73022cfa4580  outputs/pose_student/mit_sysid_121443_v4/student.pt" | sha256sum -c --quiet
+    echo "4f699899291f2c0c3fa66ae7b99548f4b845eb6ef2cfe08f3d80db55362ffb76  outputs/pose_student/mit_sysid_121443_v5/student.pt" | sha256sum -c --quiet
 fi
 # Keep ROS Jazzy's Python environment out of the GPU preview subprocess.
 if [[ "${1:-}" =~ ^(deploy|deploy-mit|bridge|start-pose|check-start-path)$ ]]; then

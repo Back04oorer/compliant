@@ -21,7 +21,7 @@ def check_inference(data, clock):
 
     def rpc(op, **kw):
         if op == 'start':
-            assert kw['profile'] == 'mit_sysid_121443_v4'
+            assert kw['profile'] == 'mit_sysid_121443_v5'
             return [*state.q, state.width]
         if op == 'target':
             index = len(sent)
@@ -88,7 +88,7 @@ def check_bridge(data, clock):
             state.width = float(np.clip(qpos[-2]-qpos[-1], 0., .1))
             state.qd = data['qd'][index].tolist()
             if index == 0:
-                policy.enter('mit_sysid_121443_v4')
+                policy.enter('mit_sysid_121443_v5')
             clock.now += .020
             state.stamp = clock.now
             policy.target(dict(target=target, image_time=clock.now))

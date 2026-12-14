@@ -10,18 +10,64 @@ import mujoco
 import numpy as np
 import torch
 
-from .mit_student import (D435_CUBE, FIT_SHA256, MAX_STEPS, PROFILE, URDF, MitStudent,
+from .mit_student import (D435_CUBE, FEATURES, FIT_SHA256, MAX_STEPS, PROFILE, URDF, MitStudent,
                           digest, load, network)
-from .open_first_eval import AuditEnv
+from .deadline_env import SteadyCubeEnv
 from .run_record import record_run, write_json, write_status
 from .student_trial import PERIOD, mit_waypoint
-from .sysid_grasp_eval import complete, summary
 from .timed_eval import timings
 
 
-class Plant(AuditEnv):
+class Plant(SteadyCubeEnv):
     gravity_compensated = True
     episode_steps = MAX_STEPS
+
+    def reset(self, *, seed=None, options=None):
+        self.samples = []
+        self.close_s = None
+        self.top_touch = False
+        self.bias = np.zeros(2)
+        obs, info = super().reset(seed=seed, options=options)
+        if options and 'bias_xy' in options:
+            self.bias = np.asarray(options['bias_xy'], dtype=float)
+        else:
+            angle = self.np_random.uniform(-np.pi, np.pi)
+            self.bias = self.np_random.uniform(0, .010)*np.array([np.cos(angle), np.sin(angle)])
+        return obs, info
+
+    @property
+    def q(self):
+        return self.data.qpos[self.qa]
+
+    @property
+    def width(self):
+        return float(-np.diff(self.data.qpos[self.fingers])[0])
+
+    def _contacts(self):
+        grip, supported, load = super()._contacts()
+        center = self.data.body(self.box_body).xpos.copy()
+        if not self.top_touch and self.first_grasp_s is None:
+            for contact in self.data.contact:
+                if self.box not in (contact.geom1, contact.geom2):
+                    continue
+                other = contact.geom2 if contact.geom1 == self.box else contact.geom1
+                if (other in self.pads and contact.dist <= 0
+                        and contact.pos[2] > center[2]+.012 and abs(contact.frame[2]) > .85):
+                    self.top_touch = True
+                    break
+        axes = self.data.site_xmat[self.tip].reshape(3, 3)
+        relative = axes.T @ (center - self.data.site_xpos[self.tip])
+        self.samples.append((self.data.time-self.start_time, grip and not supported, center, relative))
+        return grip, supported, load
+
+    def step(self, action):
+        # Timing diagnostics only. Never require an opening or a particular order.
+        if self.close_s is None and self.target[7] < self.width-.002:
+            self.close_s = self.steps*PERIOD
+        obs, reward, term, trunc, info = super().step(action)
+        if self.finish_s is not None:
+            self.done = term = True
+        return obs, reward, term, trunc, info
 
     def _action_goal(self, action):
         # Hold the acknowledged IK target without extrapolating q.
@@ -29,10 +75,44 @@ class Plant(AuditEnv):
         return self.target[7]/2
 
 
+def complete(row):
+    return (row['stationary_finish_s'] is not None and not row['blocked']
+            and not row['table'] and not row['top_touch'])
+
+
+def summary(rows):
+    def median(key, group=rows):
+        values = [r[key] for r in group if r[key] is not None]
+        return float(np.median(values)) if values else None
+
+    good = [r for r in rows if complete(r)]
+    return dict(n=len(rows), complete=len(good), grasp=sum(r['grasp_s'] is not None for r in rows),
+                lift=sum(r['first_20cm_s'] is not None for r in rows), table=sum(r['table'] for r in rows),
+                top=sum(r['top_touch'] for r in rows), median_close_s=median('close_s'),
+                median_grasp_s=median('grasp_s'), median_lift_s=median('first_20cm_s'),
+                median_finish_s=median('stationary_finish_s', good),
+                under2=sum(r['stationary_finish_s'] <= 2 for r in good))
+
+
 def teacher(x):
-    # Task-space feedback on observed position, measured tip motion and yaw.
-    return torch.cat(((.03*x[..., :3]-.0065*x[..., 3:6])/.017,
-                      1.8*x[..., 6:]), dim=-1).clamp(-1., 1.)
+    """Smooth warm-start demonstrations, never executed by the deployed actor."""
+    xy, z = .03*x[..., :2], .02+.06*x[..., 2]
+    velocity = x[..., 3:6]
+    yaw, width, low = .3*x[..., 6], .04+.02*x[..., 7], .02+.025*x[..., 8]
+    j6, goal = x[..., 9], .05*x[..., 10:12]-.27
+    grip = torch.sigmoid((.0395-width)/.00045)
+    clearance = 1-torch.exp(-((xy/.035).square().sum(-1)+(yaw/.58).square()))
+    vertical = .013-z+.054*clearance*(1-grip)+.226*grip
+    shift = grip*((z-.095)/.105).clamp(0, 1)
+    lateral = xy-.05*goal*shift.unsqueeze(-1)
+    unwind = ((j6-.47)*.65).clamp(0., .16)*((z-.045)/.085).clamp(0., 1.)
+    turn = yaw*(1-grip*((z-.09)/.085).clamp(0, 1))+grip*unwind
+    error = torch.cat((lateral, vertical.unsqueeze(-1)), -1)
+    # Compress large errors smoothly. asinh has no finite output limit.
+    delta = .0095*torch.asinh((error-.006*velocity)/.006)
+    opening = .076-.043*torch.sigmoid((.029-low)/.0015)
+    return torch.cat((delta, (.17*torch.tanh(2.5*turn)).unsqueeze(-1),
+                      (20*opening-1).unsqueeze(-1)), -1)
 
 
 class StressPlant(Plant):
@@ -122,8 +202,7 @@ def simulate(job):
         env.step(action)
     info = timings(env) if env.samples else dict(first_20cm_s=None, stationary_finish_s=None)
     row = dict(seed=case['seed'], layout=env.initial_box_xy_yaw, bias_xy=env.bias.tolist(),
-               steps=env.steps, open_s=env.open_s, close_s=env.close_s,
-               close_height_m=env.close_height, ordered=bool(env.ordered),
+               steps=env.steps, close_s=env.close_s, liftoff_s=env.first_liftoff_s,
                grasp_s=env.first_grasp_s, table=env.table_touch, top_touch=env.top_touch,
                peak_gap=gap, peak_step=step, peak_jaw_gap=jaw_gap, peak_speed=speed, blocked=blocked,
                first_20cm_s=info['first_20cm_s'], stationary_finish_s=info['stationary_finish_s'])
@@ -132,7 +211,7 @@ def simulate(job):
         np.savez_compressed(trace, qpos=values[:, :env.model.nq], qd=values[:, -27:-20],
                             pose=values[:, -20:-13], action=values[:, -13:-8], target=values[:, -8:],
                             dt=PERIOD)
-    return row, np.asarray(samples, dtype=np.float32).reshape(-1, 7)
+    return row, np.asarray(samples, dtype=np.float32).reshape(-1, FEATURES)
 
 
 def batch(pool, cases, checkpoint, output, name, *, collect=False, trace=False):
@@ -155,16 +234,25 @@ def cases(seed, n):
     return [dict(seed=i) for i in range(seed, seed+n)]
 
 
+def physical_weights(actor, units):
+    # Fold loss normalization into the final linear layer once on export.
+    state = actor.state_dict()
+    state['4.weight'] = state['4.weight']*units[:, None]
+    state['4.bias'] = state['4.bias']*units
+    return state
+
+
 def train(pool, output, cfg):
     torch.manual_seed(cfg['seed'])
     actor = network()
+    units = torch.tensor([.03, .03, .03, .1, 1.])
     examples, checkpoint, scores = [], None, []
     for i, (first, count) in enumerate(cfg['rollouts']):
         write_status(output, 'demonstrations' if i == 0 else 'dagger', sum(map(len, examples)))
         _, obs = batch(pool, cases(first, count), checkpoint, output, f'collect_{i}', collect=True)
         examples.append(obs)
         x = torch.from_numpy(np.concatenate(examples))
-        y = teacher(x)
+        y = teacher(x)/units
         write_status(output, 'fit', len(x), iteration=i)
         optimizer = torch.optim.Adam(actor.parameters(), lr=.003 if i == 0 else .001)
         schedule = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, cfg['epochs'])
@@ -179,7 +267,7 @@ def train(pool, output, cfg):
             rmse = (actor(x)-y).square().mean().sqrt().item()
         checkpoint = output/f'round_{i}.pt'
         torch.save(dict(profile=PROFILE, fit_sha256=FIT_SHA256, scene=digest(D435_CUBE),
-                        urdf=digest(URDF), steps=len(x), actor=actor.state_dict()), checkpoint)
+                        urdf=digest(URDF), steps=len(x), actor=physical_weights(actor, units)), checkpoint)
         print('round', i, 'examples', len(x), 'train RMSE', rmse, flush=True)
         report, _ = batch(pool, cases(*cfg['validation']), checkpoint, output, f'validation_{i}')
         scores.append((report['complete'], -report['blocked'], -(report['median_finish_s'] or 99), i))

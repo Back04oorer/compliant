@@ -64,10 +64,10 @@ class PolicyJS:
         check_limits(state.q)
         if not state.ready or max(map(abs, state.qd)) > .1:
             raise ValueError("需要静止的 MIT 保持反馈")
-        if profile not in (None, "under2s_spatial_03", "open_first_followup", "mit_sysid_121443_v4"):
+        if profile not in (None, "under2s_spatial_03", "open_first_followup", "mit_sysid_121443_v5"):
             raise ValueError("未知 Student 控制配置")
         self.timed = profile is not None
-        self.mit = profile == "mit_sysid_121443_v4"
+        self.mit = profile == "mit_sysid_121443_v5"
         self.mode = "direct_mit" if self.mit else ("timed_js" if self.timed else "js")
         seed = [*state.q, state.width]
         if self.timed and self.paused_target is not None:

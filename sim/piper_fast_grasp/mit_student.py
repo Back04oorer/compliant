@@ -12,11 +12,11 @@ from .env import VerticalLift20Env
 from .model import D435_CUBE, URDF
 from .student_guard import StudentGuard
 
-PROFILE = "mit_sysid_121443_v4"
+PROFILE = "mit_sysid_121443_v5"
 CHECKPOINT = Path(__file__).resolve().parents[2]/"outputs/pose_student"/PROFILE/"student.pt"
 FIT_SHA256 = "2efb0df2d593e1a4ae0e3a2dcd153e73159525c68af366ec91c1a5223385d0f3"
 MAX_STEPS = 450
-OPEN, APPROACH, CLOSE, LIFT = range(4)
+FEATURES = 12
 
 
 def digest(path):
@@ -24,7 +24,7 @@ def digest(path):
 
 
 def network():
-    return nn.Sequential(nn.Linear(7, 64), nn.Tanh(), nn.Linear(64, 64), nn.Tanh(), nn.Linear(64, 4))
+    return nn.Sequential(nn.Linear(FEATURES, 64), nn.Tanh(), nn.Linear(64, 64), nn.Tanh(), nn.Linear(64, 5))
 
 
 def load(path=CHECKPOINT):
@@ -43,63 +43,39 @@ def load(path=CHECKPOINT):
 class Progress:
     xy: np.ndarray
     yaw: float
-    home_z: float
     previous: np.ndarray
-    stage: int = OPEN
-    closing_steps: int = 0
+    min_height: float
 
 
 def observation(progress, pose, tip, axes, width, surface, j6):
-    """Latch the first camera pose. While occluded, never chase the lifted object."""
+    """Feedback and history for a single continuous five-output policy."""
     if progress is None:
         rotation = np.empty(9)
         mujoco.mju_quat2Mat(rotation, np.asarray(pose[3:7], dtype=float))
         mat = rotation.reshape(3, 3)
         edge = mat[:, np.argmin(abs(mat[2]))]
-        progress = Progress(pose[:2].copy(), np.arctan2(edge[1], edge[0]), tip[2], tip)
+        progress = Progress(pose[:2].copy(), np.arctan2(edge[1], edge[0]), tip, tip[2]-surface)
     p = progress
-    stage = p.stage
     yaw = p.yaw - np.arctan2(-axes[1, 0], -axes[0, 0])
     yaw = (yaw + np.pi/4) % (np.pi/2) - np.pi/4
-    z = tip[2] - surface
-    error = np.r_[p.xy - tip[:2], .017 - z]
-    lateral = np.linalg.norm(error[:2])
-    if stage == OPEN and width >= .099:
-        stage = APPROACH
-    if stage == APPROACH and z < .0219 and lateral < .0078 and abs(yaw) < .065:
-        stage = CLOSE
-    if stage == CLOSE and .035 <= width < .043 and p.closing_steps >= 24:
-        stage = LIFT
-    if stage == LIFT and width < .035:
-        raise ValueError("夹爪已接近空夹目标，停止抬升")
-    if stage == OPEN:
-        error[2] = p.home_z - tip[2]
-    elif stage == APPROACH and (lateral > .010 or abs(yaw) > .12) and z > .055:
-        error[2] = max(error[2], .068-z)
-    elif stage == LIFT:
-        # Keep wrist travel available at the far corners of the yellow box.
-        error[2] += .222
-        error[:2] -= p.xy * .05 * np.clip((z-.095)/.105, 0, 1)
-        yaw *= np.clip((.175-z)/.085, 0, 1)
-        # Unwind a flexed wrist as the object clears the table. Avoid the
-        # link5/flange clearance limit when J6 and J7 are both near their stops.
-        yaw += np.clip((j6-.47)*.65, 0., .16)*np.clip((z-.045)/.085, 0., 1.)
-    features = np.r_[error/.03, (tip-p.previous)/.005, yaw/.3]
-    next_progress = Progress(p.xy, p.yaw, p.home_z, tip, stage, p.closing_steps + int(stage == CLOSE))
-    return np.clip(features, -2, 2).astype(np.float32), next_progress
+    z = tip[2]-surface
+    minimum = min(p.min_height, z)
+    features = np.r_[(p.xy-tip[:2])/.03, (z-.02)/.06, (tip-p.previous)/.005, yaw/.3,
+                     (width-.04)/.02, (minimum-.02)/.025, j6, (p.xy+.27)/.05]
+    return features.astype(np.float32), Progress(p.xy, p.yaw, tip, minimum)
 
 
-def ik(env, q, width, action, stage):
+def ik(env, q, width, action):
     """Damped measured-state IK. Its position target is sent without a Kv/Kp lead."""
     m, r = env.model, env.reference
     pos, rot = np.zeros((3, m.nv)), np.zeros((3, m.nv))
     mujoco.mj_jacSite(m, r, pos, rot, env.tip)
     jac = np.vstack((pos[:, env.dofs], rot[:, env.dofs]))
     tilt = np.cross(r.site_xmat[env.tip].reshape(3, 3)[:, 2], [0., 0., -1.])
-    delta = np.r_[action[:3]*.021, tilt[:2]*.95, action[3]*.085]
+    delta = np.r_[action[:3], tilt[:2]*.95, action[3]]
     lo, hi = env.limits.copy()
     hi[5] = min(hi[5], .805+.50*max(0., 1.50-q[6]))
-    if stage == LIFT:
+    if action[2] > 0:
         # Redistribute the task when a joint saturates. Give translation and
         # tilt higher priority than yaw rather than clipping the solution.
         jac[5] *= .04
@@ -179,15 +155,20 @@ class MitStudent(StudentGuard):
         self.features, self.pending = observation(self.progress, pose, tip, axes, width, env.surface, q[5])
         with torch.no_grad():
             motion = self.actor(torch.from_numpy(self.features)).numpy()
-        if motion.shape != (4,) or not np.isfinite(motion).all():
+        if motion.shape != (5,) or not np.isfinite(motion).all():
             raise ValueError("MIT Student 动作无效")
-        opening = .100 if self.pending.stage < CLOSE else .033
-        action = np.r_[np.clip(motion, -1, 1), 20*opening-1]
-        target = np.r_[ik(env, q, width, action, self.pending.stage), opening]
+        # XYZ is an offset in metres, yaw in radians. Only the jaw coordinate
+        # maps to a normalized interval for the shared gripper protocol.
+        action = motion.astype(float)
+        if action[2] > 0 and width < .035:
+            raise ValueError("夹爪已接近空夹目标，停止抬升")
+        action[4] = np.clip(action[4], -1., 1.)
+        opening = .05*(action[4]+1.)
+        target = np.r_[ik(env, q, width, action), opening]
         ref.qpos[env.qa] = target[:7]
         mujoco.mj_forward(env.model, ref)
         return action, target, np.stack((tip, ref.site_xpos[env.tip]))
 
     def accept(self):
-        # Preview, unacknowledged and stale commands must never advance the phase.
+        # Only acknowledged samples update the velocity and height history.
         self.progress = self.pending

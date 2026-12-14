@@ -38,24 +38,55 @@ def test_gravity_only_and_exact_position_hold(runtime, tmp_path, monkeypatch):
     assert np.max(abs(e.q-before)) > 1e-5
 
 
-def test_empty_gripper_cannot_trigger_lift(runtime):
-    m = runtime
-    tip = np.array([-.275, -.28, .021])
-    axes = np.diag([-1., 1., -1.])
-    start = m.Progress(tip[:2], 0., .145, tip, m.CLOSE, 24)
-    def advance(width, p=start):
-        return m.observation(p, None, tip, axes, width, 0., .35)[1]
-    assert advance(.033).stage == m.CLOSE
-    assert advance(.050).stage == m.CLOSE
-    lifting = advance(.038)
-    assert lifting.stage == m.LIFT
+def test_actor_can_close_and_descend_together_then_lift_immediately(runtime):
+    import torch
+    commands = iter([[0., 0., -.038, 0., -.32], [0., 0., .035, .1, -.3]])
+    ctrl = runtime.MitStudent(lambda _: torch.tensor(next(commands)))
+    env = ctrl.env
+    state = SimpleNamespace(q=env.start_joints, width=.076)
+    pose = np.r_[env.layout_center, .02, 1., 0., 0., 0.]
+    # The start is high and laterally offset, the jaw is partially open.
+    action, target, tips = ctrl.predict(state, pose)
+    assert target[7] == pytest.approx(.034)
+    assert action[2] == pytest.approx(-.038)
+    assert tips[0, 2]-tips[1, 2] > .025
+    ctrl.accept()
+    state.width = .073
+    action, target, tips = ctrl.predict(state, pose)
+    assert target[7] == pytest.approx(.035)
+    assert action[2] == pytest.approx(.035)
+    assert tips[1, 2]-tips[0, 2] > .025
+
+
+def test_v5_rejects_old_four_axis_actor(runtime):
+    import torch
+    ctrl = runtime.MitStudent(lambda _: torch.zeros(4))
+    state = SimpleNamespace(q=ctrl.env.start_joints, width=.076)
+    with pytest.raises(ValueError, match='动作无效'):
+        ctrl.predict(state, np.r_[ctrl.env.layout_center, .02, 1., 0., 0., 0.])
+
+
+def test_empty_gripper_still_aborts_upward_motion(runtime):
+    import torch
+    ctrl = runtime.MitStudent(lambda _: torch.tensor([0., 0., .03, 0., -.34]))
+    state = SimpleNamespace(q=ctrl.env.start_joints, width=.033)
     with pytest.raises(ValueError, match='空夹'):
-        advance(.033, lifting)
+        ctrl.predict(state, np.r_[ctrl.env.layout_center, .02, 1., 0., 0., 0.])
+
+
+def test_audit_uses_grasp_outcome_without_open_first(runtime):
+    from sim.piper_fast_grasp.train_mit_student import complete
+    row = dict(stationary_finish_s=3., top_touch=False, table=False, blocked=None)
+    assert complete(row)
+    for key, value in [('top_touch', True), ('table', True),
+                       ('stationary_finish_s', None), ('blocked', 'collision')]:
+        assert not complete(dict(row, **{key: value}))
 
 
 def test_mit_no_js_no_advance_without_ack(runtime, monkeypatch):
     m = runtime
-    ctrl = m.MitStudent(m.network().eval())
+    import torch
+    ctrl = m.MitStudent(lambda _: torch.tensor([.0, .0, -.031, .0, .52]))
     env = ctrl.env
     clock = SimpleNamespace(now=1.)
     clock.monotonic = lambda: clock.now
@@ -87,7 +118,7 @@ def test_mit_no_js_no_advance_without_ack(runtime, monkeypatch):
     tick(pose)
     assert len(targets) == 1 and ctrl.progress is None
     tick(pose)
-    assert ctrl.progress.stage == m.OPEN and trial.steps == 1
+    assert ctrl.progress is not None and trial.steps == 1
     np.testing.assert_array_equal(trial.ref[:7], targets[-1]['ik_target'][:7])
     state.ready, state.js_ready = False, True
     with pytest.raises(ValueError, match='MIT'):
@@ -117,7 +148,7 @@ def bridge(monkeypatch):
     state = Feedback([0.]*7, [0.]*7, .076, 0., True, 1.)
     pub = Mock()
     session = student_policy_bridge.PolicyJS(lambda: state, pub, Mock(), Mock())
-    session.enter('mit_sysid_121443_v4')
+    session.enter('mit_sysid_121443_v5')
     return session, state, pub
 
 
@@ -128,7 +159,7 @@ def test_bridge_mit_only_and_hold(bridge):
     session.hold('S', keep_target=True)
     assert [call.kwargs['mode'] for call in pub.call_args_list] == ['direct_mit']*3
     assert pub.call_args.args[0] == target
-    session.enter('mit_sysid_121443_v4')
+    session.enter('mit_sysid_121443_v5')
     state.ready, state.js_ready = False, True
     with pytest.raises(ValueError, match='模式'):
         session.target(dict(target=target, image_time=1.))

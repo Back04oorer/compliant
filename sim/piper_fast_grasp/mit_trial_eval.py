@@ -102,7 +102,7 @@ def run(case):
     report['contact_all'] = bool(all(s[1] for s in last))
     report['min_lift_m'] = float(positions[:, 2].min()-p.start_z)
     report['stationary_finish_s'] = metrics['stationary_finish_s']
-    report['success'] = bool(metrics['stationary_finish_s'] is not None and p.ordered and
+    report['success'] = bool(metrics['stationary_finish_s'] is not None and
                              not p.table_touch and not p.top_touch and report['contact_all'] and
                              report['min_lift_m'] >= .2 and report['hold_span_m'] <= .003)
     return report
