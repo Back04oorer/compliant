@@ -1,4 +1,4 @@
-"""Time the NEXT demonstrations from accepted samples. No robot interface here."""
+"""Loop a single move before recording, then follow the recorded samples."""
 import json
 import os
 from pathlib import Path
@@ -21,10 +21,11 @@ MOVES = (
 )
 TIPS = ("先从小幅动作开始", "换一个起点", "换一个高度", "平稳地改变快慢", "换个方向重复")
 LOOP = 9000  # 90 seconds at 100 Hz
+REHEARSAL = {"waiting", "ready", "pause", "complete", "armed", "armed_missing"}
 
 
 def cue(samples, complete=False):
-    # Between moves, hold the last frame of the action just recorded.
+    # A completion message refers to the previous action at a boundary.
     if complete and samples:
         samples -= 1
     cycle, offset = divmod(samples, LOOP)
@@ -34,16 +35,34 @@ def cue(samples, complete=False):
     length = (end*100 or LOOP)-start*100
     done = length if complete else offset-start*100
     return dict(index=i, name=name, hint=hint, following=next_name, lap=cycle+1, focus=focus,
-                end=cycle*LOOP+start*100+length,
+                start=cycle*LOOP+start*100, end=cycle*LOOP+start*100+length,
                 tip=TIPS[cycle % len(TIPS)], remaining=(length-done+99)//100,
                 fraction=done/length, frame=offset//4)
+
+
+class DemoClock:
+    """Drive only the video in the viewer. Arming must not restart the preview."""
+
+    def __init__(self):
+        self.start = None
+
+    def frame(self, now, samples, state):
+        step = cue(samples)
+        if state not in REHEARSAL:
+            self.start = None
+            return step["frame"]
+        if self.start != step["start"]:
+            self.start = step["start"]
+            self.since = now
+        elapsed = int((now-self.since)*100) % (step["end"]-self.start)
+        return (self.start % LOOP + elapsed)//4
 
 
 def status_line(samples, complete=False):
     step = cue(samples, complete)
     if complete:
         return (f"第 {step['lap']} 轮 · {step['name']}已完成，录制已暂停"
-                f" · 按 R 开始{step['following']}，Q 保存退出")
+                f" · 按 R 准备{step['following']}，Q 保存退出")
     focus = ' '.join(f"J{j}" for j in step['focus'])
     return (f"第 {step['lap']} 轮 · {step['name']}（{focus}）还剩 {step['remaining']} 秒"
             f" · 接下来 {step['following']} · {step['tip']}")

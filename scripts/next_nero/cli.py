@@ -16,7 +16,7 @@ import numpy as np
 from can_by_serial import resolve_can
 from .guide import Guide, accepted, cue, status_line
 from .ranges import JointRanges, report as report_ranges
-from .stream import Decoder, HISTORY, listen
+from .stream import Decoder, HISTORY, MotionStart, listen
 from .pipeline import Monitor, Recording, profile, train_model
 
 
@@ -81,6 +81,7 @@ def observe(args, root, metadata):
     recorder = monitor = None
     spans = JointRanges()
     active = False
+    trigger = None
     end = cue(0)["end"]
     extra = 0
     if args.action == "monitor":
@@ -94,8 +95,9 @@ def observe(args, root, metadata):
         monitor = Monitor(run, metadata)
     if args.action == "record":
         if not sys.stdin.isatty():
-            raise ValueError("请在终端按 r 开始或暂停录制")
-        print("只录制无接触运动。每个动作录完自动暂停，R 开始或暂停，Q 保存退出。")
+            raise ValueError("请在终端按 R 准备或暂停录制")
+        print("先看示范，按 R 准备，右从臂动起来后开始录制。保持空载、无接触。")
+        print("每个动作录完自动暂停。R 取消等待或暂停录制，Q 保存退出。")
     print(f"右从臂 {interface} · {args.mode.upper()} · 只收不发 · 100 Hz · q 退出")
     start = report = time.monotonic()
     count = 0
@@ -113,17 +115,27 @@ def observe(args, root, metadata):
                     if key in (b"q", b"\x04", b""):
                         break
                     if key == b"r" and args.action == "record":
-                        if recorder is None:
-                            path = root/"data"/datetime.now().strftime("%Y%m%d_%H%M%S_%f.h5")
-                            recorder = Recording(path, metadata)
-                            print("保存到", path)
-                        active = not active
                         if active:
-                            end = cue(accepted(recorder) - extra)["end"]
-                        else:
                             recorder.pause()
                             spans.pause()
-                        print("正在录制" if active else "录制暂停")
+                            active = False
+                            print("录制暂停")
+                        elif trigger is not None:
+                            trigger = None
+                            print("已取消等待，按 R 重新准备")
+                        else:
+                            trigger = MotionStart()
+                            end = cue(accepted(recorder) - extra)["end"]
+                            print("等待右从臂运动，尚未录制。按 R 取消等待")
+                lead_in = trigger.feed(row) if trigger is not None else None
+                if lead_in:
+                    if recorder is None:
+                        path = root/"data"/datetime.now().strftime("%Y%m%d_%H%M%S_%f.h5")
+                        recorder = Recording(path, metadata)
+                        print("保存到", path)
+                    trigger = None
+                    active = True
+                    print("检测到运动，正在录制")
                 residual = None
                 if row is not None:
                     stamp, values = row
@@ -131,8 +143,9 @@ def observe(args, root, metadata):
                     count += 1
                     peak = np.maximum(peak, np.abs(values[4]))
                     if active:
-                        recorder.add(stamp, values)
-                        spans.add(stamp, values[0])
+                        for ts, sample in lead_in or (row,):
+                            recorder.add(ts, sample)
+                            spans.add(ts, sample[0])
                     if monitor is not None:
                         residual = monitor.update(stamp, values)
                 if args.action == "record":
@@ -147,7 +160,9 @@ def observe(args, root, metadata):
                         extra += position - end
                         position = end
                         print(status_line(position, complete=True))
-                    if active:
+                    if trigger is not None:
+                        state = "armed" if row is not None else "armed_missing"
+                    elif active:
                         # Display new samples immediately, including the first 49.
                         # Finishing a move still requires retained data above.
                         position = min(end - 1, recorder.count + len(recorder.pending) - extra)
@@ -166,8 +181,10 @@ def observe(args, root, metadata):
                 rates = decoder.source_rates(now-report)
                 if not monitor:
                     label += "  角度/电流/目标最低帧率 %.0f/%.0f/%.0f Hz" % rates
-                if recorder is not None:
-                    label += f"  {'录制' if active else '暂停'} {accepted(recorder)/100:.1f}s"
+                if args.action == "record":
+                    prompt = ("等待起动，R 取消" if trigger is not None else
+                              "录制中，R 暂停" if active else "未录制，R 准备")
+                    label += f"  {prompt} · 已录 {recorded/100:.1f}s"
                 if row is None:
                     print(label, decoder.reason or "缺少连续反馈，暂无估计")
                 elif monitor:
@@ -180,9 +197,9 @@ def observe(args, root, metadata):
                     print(label, "七轴峰值电流 (A)", numbers(peak),
                           f"  最大跟踪误差 {max(abs(values[2]-values[0])):.4f} rad")
                 if args.action == "record":
-                    print(status_line(position, state == "complete"), "· 保持空载、无接触")
+                    print(status_line(position), "· 保持空载、无接触")
                     if recorder is not None:
-                        print("本段实测跨度", "  ".join(
+                        print("本段实测跨度" if active else "上段实测跨度", "  ".join(
                             f"J{j} {v:.1f}°" for j, v in enumerate(spans.snapshot()[0], 1)))
                 report, count = now, 0
                 peak.fill(0)
@@ -215,7 +232,7 @@ def menu(args):
     options = {"1": "check", "2": "record", "3": "train", "4": "monitor", "5": "preview", "6": "coverage"}
     while True:
         print(f"\nNEXT · 右从臂 · {args.mode.upper()} · 不使能、不控制机械臂")
-        print("  1. 只读检查七轴信号\n  2. 跟随示范录制（每个动作后自动暂停，R 继续，Q 保存退出）")
+        print("  1. 只读检查七轴信号\n  2. 跟随示范录制（R 准备，运动后开录，每段自动暂停，Q 保存退出）")
         print("  3. 训练并验证本模式模型\n  4. 只读显示七轴外力矩")
         print("  5. 离线预览十个动作（不连接 CAN）")
         print("  6. 查看已保存数据的七轴角度范围和单段最大跨度")
