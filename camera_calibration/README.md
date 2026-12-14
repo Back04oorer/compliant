@@ -52,6 +52,47 @@ It rejects other distortion vectors to avoid assuming an inverse model can be
 used as an OpenCV forward model. It never writes camera settings, applies a fit
 to the robot, or measures depth accuracy, stereo extrinsics or hand–eye pose.
 
+### Right-arm pen calibration
+
+In menu 8, release the RGB preview and select **笔尖手眼标定** at the top right,
+or visit http://127.0.0.1:8765/pen. Keep the existing right follower online.
+The page reads measured joint angles from `/slave_right/joint_states_single`
+through the system ROS 2 Jazzy Python. It neither starts drivers nor sends
+commands. The repository's NERO URDF defines `base_link` and `flange_link`.
+
+1. Select a completed RGB run for the same D435i and board. Its fitted K and
+   distortion vector stay together throughout the run. Hold a rigid pen with
+   a fixed tip. Do not regrip it. Place the tip on one fixed reference point
+   for at least six distinct orientations, varying the tilt about multiple axes.
+   Lift off between approaches. Click **记录姿态** or press Space at each stop.
+   Stay still until the page updates. Confirm the pivot fit with **确认 TCP**.
+2. Secure the A4 sheet on an unyielding planar support. Tilt is fine. Touch the
+   exposed printed surface, with no cover between the pen and the print. Clear
+   the view and take a photo. The orange circle on the still image identifies
+   the next corner. Record each gentle contact in order. Undo an accidental
+   recording before confirming. Corrections stay in the session log.
+3. Lock the fit. Clear the view for a fresh verification photo. Record the
+   other set of corners. Clear the view again for a final displacement check.
+   A full board gives 12 interleaved corners per set. Partial views use only
+   observed IDs, with at least six non-collinear corners per set. A displaced
+   board invalidates the run. After a pen slip, remount or server restart,
+   start a new run.
+
+The tool solves the fixed-point constraint for the tip offset in the flange
+frame. For each set separately it estimates the printed plane in camera space,
+intersects undistorted rays with that plane and uses URDF forward kinematics to
+locate the tip. The first set alone determines the rigid camera-to-base transform.
+The second measures held-out 3D distances and signed XYZ residuals in mm. The
+reported errors include contact repeatability, model and camera errors on
+that plane. Other heights and absolute grasp accuracy require separate tests.
+
+Each run has its own `data/calibration/top_pen/pen-*/` directory beside
+`top_rgb/`. It retains the original PNGs, observations, joint readings, model
+provenance and progress in `session.json`. A completed run adds `result.json`.
+`T_base_camera_mm` maps the RGB optical frame into the right base frame in mm.
+The compatibility fields `T_base_camera` and `T_camera_base` use metres.
+Results are candidates only. Nothing is applied to the robot or the camera.
+
 ## Start the side-by-side stereo dashboard
 
 The dashboard targets **Linux** (V4L2 capture and POSIX session locks). Install
