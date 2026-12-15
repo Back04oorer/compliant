@@ -37,6 +37,10 @@
 - **5090** 负责仿真与训练。代码在 `sim/piper_fast_grasp/`，GPU 训练用 `.venv-lift-gpu`，基础评估用 `.venv-lift`，视觉用 `.foundationpose/run`。
 - **Legion** 负责真机部署，遥操作、控制配置和相机预览以该机为准。顶视 D435i 和两台腕部 D405 已核对取流和标定文件，抓取策略只用顶视相机。两机独立维护环境、硬件配置和实验数据，代码走 Git，按需交接权重并核对校验值。
 
+### 推后抓取与柔顺 PPO · 2026-12-15 · 仅 5090 仿真
+
+保留居中版 Student、MIT 增益和夹爪延迟，在闭爪前加入 PPO 恢复动作。六组共训练 95,354,880 个控制步。[实验与复现](NERO_COMPLIANT_PPO.md)在 `outputs/pose_student/compliant_ppo_topcam_01/`。柔顺候选为 `extended/soft_032.pt`，需搭配原版 Student 使用。低位 10 N 横推 250 ms，真值位姿下成功从 8/48 升至 32/48，模拟 RGB-D 加 FoundationPose 从 7/48 升至 27/48，无推视觉从 41/48 降至 35/48。同轮仅加随机推力的 PPO 长推分别为 34/48 和 30/48。干预动作以延迟闭爪和重新对中为主，柔顺奖励的独立收益仍待验证。未更改 Legion 部署。
+
 ### TopCam 右臂抓取 · 2026-12-14 训练与首次接入记录
 
 **当前训练区 20 × 30 cm**　5090 的 `mit_ppo` 和 `mit_fp_vision` 通过 `--centered` 选择相机画面中心在桌面的投影，中心 X −41.0、Y +1.8 cm。最新实验 `outputs/pose_student/topcam_center_20x30_02/` 复用 01 蒸馏学生，加入抬升反馈和倾角权重调整。逐帧 FoundationPose 在原测试组从 9/48 提高到 38/48，独立验证组从 7/48 提高到 43/48。近基座边缘仍易失败，仿真关节速度峰值增大。见[抬升反馈实验](NERO_TOPCAM_WIDE.md#抬升反馈实验)。
