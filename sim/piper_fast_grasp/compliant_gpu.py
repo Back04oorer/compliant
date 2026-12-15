@@ -226,6 +226,10 @@ class Worlds:
         raw, tilt = self.prior(x)
         action = torch.where(mode[:, None] == 0, raw, alternative(x, mode))
         tilt = torch.where(mode == 0, tilt, 1.)
+        self.advance(action, tilt, force)
+
+    def advance(self, action, tilt, force):
+        """Run one 100 Hz target through the fitted MIT plant and delayed jaw."""
         self.invalid |= (action[:, 2] > 0) & (self.width < .035)
         self.ctrl[:, :7] = self.target(action, tilt)
         desired = .05*(1.+action[:, 4].clamp(-1, 1))

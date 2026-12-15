@@ -37,6 +37,10 @@
 - **5090** 负责仿真与训练。代码在 `sim/piper_fast_grasp/`，GPU 训练用 `.venv-lift-gpu`，基础评估用 `.venv-lift`，视觉用 `.foundationpose/run`。
 - **Legion** 负责真机部署，遥操作、控制配置和相机预览以该机为准。顶视 D435i 和两台腕部 D405 已核对取流和标定文件，抓取策略只用顶视相机。两机独立维护环境、硬件配置和实验数据，代码走 Git，按需交接权重并核对校验值。
 
+### 受推让位与连续残差 PPO · 2026-12-15 · 仅 5090 仿真
+
+保留居中版 Student 和 MIT 增益，从头训练水平外力估计器和三组连续 PPO，合计 27,525,120 个控制步。[报告与复现](NERO_RESIDUAL_PPO.md)。实验目录为 `outputs/pose_student/compliant_residual_02/`，主候选为 `train/soft_032.pt` 搭配原版 Student，虚拟刚度 400 N/m。低位 10 N 横推 250 ms，真值位姿下抓稳从 42/144 增至 119/144，模拟 RGB-D 加 FoundationPose 从 9/48 增至 33/48。视觉组同时满足半秒内回中且抓稳从 3/48 增至 25/48，无推均为 39/48，短推均为 28/48。柔顺奖励降低弹簧探头冲量，较权重 0 的 PPO 少了一部分快速回中。速度反馈与位置错开 10 ms 会明显误触发，已知固定延迟对齐只在仿真验证。未接入真机 NEXT，未更改 Legion 部署。
+
 ### 推后抓取与柔顺 PPO · 2026-12-15 · 仅 5090 仿真
 
 保留居中版 Student、MIT 增益和夹爪延迟，在闭爪前加入 PPO 恢复动作。六组共训练 95,354,880 个控制步。[实验与复现](NERO_COMPLIANT_PPO.md)在 `outputs/pose_student/compliant_ppo_topcam_01/`。柔顺候选为 `extended/soft_032.pt`，需搭配原版 Student 使用。低位 10 N 横推 250 ms，真值位姿下成功从 8/48 升至 32/48，模拟 RGB-D 加 FoundationPose 从 7/48 升至 27/48，无推视觉从 41/48 降至 35/48。同轮仅加随机推力的 PPO 长推分别为 34/48 和 30/48。干预动作以延迟闭爪和重新对中为主，柔顺奖励的独立收益仍待验证。未更改 Legion 部署。
