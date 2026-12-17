@@ -2,21 +2,22 @@
 
 2026-12-17 起默认在 5090 本地部署。见 [主机说明](../scripts/host5090/README.md) 和 [r24 运行清单](../config/candidates/5090-host-r24-20261217.sha256)。双机同步暂停期间保持分叉，在本机运行 `./scripts/version`。下文的发布流程和历史标签不代表当前加载的运行包。
 
-工程根目录为 `~/Brian/compliant`。两机共用 [Back04oorer/compliant](https://github.com/Back04oorer/compliant) 的 `main`，每台机器都有自己的完整检出。新对话从 [项目交接](CONTEXT.md) 开始。
+工程根目录为 `~/Brian/compliant`。在 [Back04oorer/compliant](https://github.com/Back04oorer/compliant) 中，**5090 使用默认分支 `main`**，Legion 独立保留在 [legion](https://github.com/Back04oorer/compliant/tree/legion)。两边均保留各自的提交历史。2026-12-17 的部署包源码可按各自分支中的 [SOURCES.tsv](../deployments/20261217/SOURCES.tsv) 定位。新对话从 [项目交接](CONTEXT.md) 开始。
 
 ## 查看当前版本
 
 ```bash
 cd ~/Brian/compliant
-./scripts/version --fetch
+./scripts/version
+git status -sb
 ```
 
-该命令刷新远端引用，显示分支、提交、最近的基准标签、未提交修改和相对 `origin/main` 的领先与落后数，并核对本机文件。离线执行 `./scripts/version` 使用上次获取的远端信息。非零退出码表示需要查看差异、文件缺失或命令未完成。检查不会切换版本或启动硬件。
+暂停期间使用本机缓存。版本脚本始终比较 `origin/main`，在 Legion 上应以 `git status -sb` 显示的 `origin/legion` 跟踪关系为准。检查不会切换版本或启动硬件。
 
 ## 交接改动
 
-1. 开始前查本机状态。落后时先看 `git diff --stat HEAD..origin/main`，确认工作区干净、没有受影响的运行任务，再在 `main` 上执行 `git merge --ff-only origin/main`。有本机改动先和负责的 Chat 核对，双方都有新提交时分支保留后再合并。
-2. 修改后运行对应测试，按路径暂存。用 `git diff --cached` 检查变更及敏感内容，再提交。并行任务使用独立的 `codex/` 短期分支。阶段性结论写入交接文档。同步到 GitHub 后，另一台机器重复第 1 步。
+1. 开始前查本机状态，核对当前分支与运行任务。默认在 5090 的 `main` 开发。保留 Legion 的独立检出，避免把两边的历史差异当成待同步的提交。
+2. 修改后运行对应测试，按路径审查变更及敏感内容。双机自动同步暂停期间仅按明确授权发布。并行任务使用独立的 `codex/` 短期分支。阶段性结论写入交接文档。
 3. 每次换模型时保留旧基准，在目标机核对权重、标定与配置的来源。更新对应的 [5090 清单](../config/baselines/5090.sha256) 或 [Legion 清单](../config/baselines/legion.sha256)，记录测试范围，给通过验证的提交加新标签。历史标签保持原指向。
 4. 真机部署另记实际启动时的 `git rev-parse HEAD`、设备、权重与配置校验值和验证结果。切换到已知基准前先检查本机状态，在独立检出中核对代码和标签当时的清单。运行中的程序可能仍在使用旧代码。
 
