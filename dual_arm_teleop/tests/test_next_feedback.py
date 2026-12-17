@@ -212,6 +212,17 @@ class LeaderTest(unittest.TestCase):
                 with patch.object(self.leader, param, value):
                     self.assertIsNone(self.ctrl._open_next_feedback(self.leader))
 
+    def test_no_feedback_preserves_only_gravity_feedforward(self):
+        self.leader.mit_enable_tor = False
+        self.leader.gravity_mix_mode = "gravity_only"
+        gravity = [0., 2., -3., 4., -1., .5, -.2]
+        with patch.dict(os.environ, NERO_TELEOP_SCOPE="right", NERO_RIGHT_FOLLOWER_CAN="offline"):
+            self.assertIsNone(self.ctrl._open_next_feedback(self.leader))
+        for effort in (-8., 0., 8.):
+            for blend in (None, (1., TAU)):
+                self.assertEqual(self.ctrl._leader_feedforward(
+                    self.leader, [effort]*7, gravity, 1., blend), gravity)
+
     def test_signed_single_gravity_gain_limit_and_gate(self):
         def apply(blend=None, scale=1.):
             return self.ctrl._leader_feedforward(self.leader, [3.]*7, [2.]*7, scale, blend)

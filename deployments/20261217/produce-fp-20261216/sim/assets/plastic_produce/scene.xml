@@ -1,0 +1,22 @@
+<mujoco model="Plastic banana and carrot">
+  <include file="banana.xml"/>
+  <include file="carrot.xml"/>
+  <option timestep=".001" integrator="implicitfast" cone="elliptic"/>
+  <statistic center="0 -.005 .019" extent=".39"/>
+  <visual>
+    <global offwidth="1440" offheight="1080" azimuth="83" elevation="-55"/>
+    <quality offsamples="4" shadowsize="2048"/>
+    <map znear=".01" zfar="10"/>
+    <headlight ambient=".40 .40 .42" diffuse=".16 .16 .15" specular=".03 .03 .03"/>
+  </visual>
+  <worldbody>
+    <geom name="table" type="plane" size=".55 .55 .02" rgba=".21 .23 .26 1"
+          conaffinity="4" friction=".55 .001 .00015"/>
+    <light pos="-.13 -.24 .5" dir=".3 .5 -1" diffuse=".47 .47 .46" specular=".89 .89 .89"
+           cutoff="44" attenuation="1 0 0"/>
+    <light pos=".28 .18 .35" dir="-.6 -.6 -1" diffuse=".33 .33 .33"
+           specular=".45 .45 .45" castshadow="false" attenuation="1 0 0"/>
+    <camera name="top" pos=".012 0 .52" fovy="30"/>
+    <camera name="detail" pos=".01 -.36 .41" xyaxes="1 0 0 0 .736 .677" fovy="28"/>
+  </worldbody>
+</mujoco>

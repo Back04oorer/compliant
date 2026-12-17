@@ -1,0 +1,21 @@
+<mujoco model="Lemon on tabletop">
+  <include file="lemon.xml"/>
+  <option timestep=".001" integrator="implicitfast" cone="elliptic"/>
+  <statistic center="0 0 .03" extent=".16"/>
+  <visual>
+    <global offwidth="1280" offheight="960" azimuth="98" elevation="-28"/>
+    <quality offsamples="4" shadowsize="2048"/>
+    <map znear=".01" zfar="10"/>
+    <headlight ambient=".38 .38 .40" diffuse=".16 .16 .15" specular=".03 .03 .03"/>
+  </visual>
+  <worldbody>
+    <geom name="table" type="plane" size=".32 .32 .02" rgba=".19 .21 .24 1"
+          conaffinity="4" friction=".55 .001 .00015"/>
+    <light pos="-.12 -.16 .36" dir=".3 .4 -1" diffuse=".46 .465 .46" specular=".84 .84 .84"
+           cutoff="38" attenuation="1 0 0"/>
+    <light pos=".18 .18 .24" dir="-.6 -.6 -1" diffuse=".31 .31 .31"
+           specular=".45 .45 .45" castshadow="false" attenuation="1 0 0"/>
+    <camera name="detail" pos=".046 -.19 .135" xyaxes=".972 .235 0 -.111 .460 .881" fovy="25"/>
+    <camera name="top" pos="0 0 .24" fovy="25"/>
+  </worldbody>
+</mujoco>

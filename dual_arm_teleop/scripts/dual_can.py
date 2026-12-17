@@ -1,9 +1,23 @@
 """Check the complete bimanual mapping, then prepare the requested role's links."""
 import argparse
 import os
+from pathlib import Path
 import sys
 
 from pure_teleop.internal.can_setup import configured_bitrate, ensure_can_up, read_can_link
+
+
+def right_leader_running(proc=Path("/proc")):
+    # A leader started before the two startup modes existed holds no right.lock.
+    for process in proc.glob("[0-9]*"):
+        try:
+            if (process / "comm").read_text().strip() != "nero_ctrl_node":
+                continue
+            if b"__ns:=/master_right" in (process / "cmdline").read_bytes().split(b"\0"):
+                return True
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+    return False
 
 
 def prepare(mode, require_up=False):
@@ -39,6 +53,8 @@ if __name__ == "__main__":
     parser.add_argument("--require-up", action="store_true")
     args = parser.parse_args()
     try:
+        if args.mode == "leader" and right_leader_running():
+            raise RuntimeError("右主臂已在运行，请先退出原主臂再切换模式。")
         prepare(args.mode, args.require_up)
     except (OSError, ValueError, RuntimeError) as exc:
         sys.exit(str(exc))
