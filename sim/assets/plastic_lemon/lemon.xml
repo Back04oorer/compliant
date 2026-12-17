@@ -1,0 +1,18 @@
+<mujoco model="Plastic lemon">
+  <asset>
+    <mesh name="peel" file="lemon.obj" smoothnormal="true" maxhullvert="64"/>
+    <mesh name="lemon_hull" file="contact.obj"/>
+    <texture name="peel_color" type="2d" file="peel.png"/>
+    <material name="lemon_yellow" texture="peel_color" specular=".46" shininess=".64"/>
+  </asset>
+  <worldbody>
+    <body name="lemon" pos="0 0 0.03100000">
+      <freejoint name="lemon_free"/>
+      <geom name="lemon_visual" type="mesh" mesh="peel" material="lemon_yellow"
+            rgba=".5 .5 .5 1" mass="0" contype="0" conaffinity="0"/>
+      <geom name="lemon_contact" type="mesh" mesh="lemon_hull" mass="0.02"
+            rgba="0 0 0 0" group="3" contype="4" conaffinity="9"
+            condim="6" friction=".65 .001 .00025" solref=".006 1"/>
+    </body>
+  </worldbody>
+</mujoco>

@@ -1,5 +1,7 @@
 # 双机版本管理
 
+2026-12-17 起默认在 5090 本地部署。见 [主机说明](../scripts/host5090/README.md) 和 [r24 运行清单](../config/candidates/5090-host-r24-20261217.sha256)。双机同步暂停期间保持分叉，在本机运行 `./scripts/version`。下文的发布流程和历史标签不代表当前加载的运行包。
+
 工程根目录为 `~/Brian/compliant`。两机共用 [Back04oorer/compliant](https://github.com/Back04oorer/compliant) 的 `main`，每台机器都有自己的完整检出。新对话从 [项目交接](CONTEXT.md) 开始。
 
 ## 查看当前版本

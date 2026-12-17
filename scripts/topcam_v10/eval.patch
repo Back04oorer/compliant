@@ -1,0 +1,281 @@
+--- a/sim/piper_fast_grasp/legion_live.py
++++ b/sim/piper_fast_grasp/legion_live.py
+@@ -1,5 +1,6 @@
+ """Installed as sim.piper_fast_grasp.legion_live only in the opt-in TopCam package."""
+ from collections import deque
++from copy import copy
+ import math
+ from pathlib import Path
+ import time
+@@ -24,8 +25,6 @@
+ WINDOW_MS = 28
+ SHIFT_MS = 2
+ MAX_GAP = .050
+-MAX_RESPONSE_S = .75
+-MAX_TRAVEL_M = .065
+ 
+ 
+ def require_joint_time(stamp, now):
+@@ -60,7 +59,6 @@
+         # during registration. Keep all state on the control network's device.
+         self.force = next(self.net.parameters()).new_zeros((1, 3))
+         self.score, self.valid = 0., False
+-        self.invalid_since = None
+ 
+     def advance(self, ms):
+         e, d = self.e, self.d
+@@ -99,8 +97,8 @@
+             d.qvel[e.dofs] = v
+             d.qpos[e.fingers] = d.ctrl[e.jaws] = [.5*width, -.5*width]
+             self.positions.append(q.copy())
+-        elif not (0 < ack-self.ack <= MAX_GAP and 0 <= stamp-self.stamp <= MAX_GAP):
+-            raise ValueError("关节反馈或指令回执中断")
++        elif not (self.ack < ack and self.stamp <= stamp):
++            raise ValueError("关节反馈或指令回执时标倒退")
+         t, when = stamp-self.origin, ack-self.origin
+         ms = round(t*1000)
+         pos, vel = self.advance(ms)
+@@ -120,14 +118,8 @@
+             self.score, self.valid = float(score[0,-1]), bool(valid[0,-1])
+             if not math.isfinite(self.score) or not torch.isfinite(raw[0,-1]).all():
+                 raise ValueError("非有限的估力结果")
+-            if self.valid:
+-                self.invalid_since = None
+-                if self.score >= self.ck["threshold"]:
+-                    self.force.copy_(raw[:,-1])
+-            elif self.invalid_since is None:
+-                self.invalid_since = ack
+-            elif ack-self.invalid_since > .080:
+-                raise ValueError("连续缺少有效估力窗口")
++            if self.valid and self.score >= self.ck["threshold"]:
++                self.force.copy_(raw[:,-1])
+ 
+ 
+ class LegionStudent(ResidualStudent):
+@@ -153,17 +145,18 @@
+             raise ValueError("实验策略或工作区不匹配")
+         self.sensor = ReceiptObserver(env)
+         self.live = self.yielding = False
+-        self.reset_guard()
++        self.reset_metrics()
+ 
+-    def reset_guard(self):
++    def reset_metrics(self):
+         self.origin_tip = None
+-        self.total_response = 0.
++        self.total_response = self.response_s = self.peak_travel_mm = 0.
++        self.narrow_lift = False
+         self.response_start = None
+ 
+     def begin(self):
+         self.sensor.clear()
+         if self.progress is None:
+-            self.reset_guard()
++            self.reset_metrics()
+         else:
+             # A manual pause during a response is terminal. Otherwise discard the
+             # old evidence but retain accepted task progress and the V7 time window.
+@@ -176,10 +169,34 @@
+         self.live = self.yielding = False
+         self.sensor.clear()
+ 
++    def prediction_state(self):
++        # Predict replaces tensors except for action.zero_(), mutates QuietStart,
++        # and appends to two histories. Keep the sensor and physics model shared.
++        saved = vars(self).copy()
++        if self.progress is not None:
++            saved["sensitivity"] = copy(self.sensitivity)
++            saved["response"] = copy(self.response)
++            saved["response"].action = self.response.action.clone()
++            sizes = len(self.options), len(self.estimates)
++        else:
++            sizes = None
++        return saved, sizes
++
++    def discard_prediction(self, snapshot):
++        saved, sizes = snapshot
++        if sizes is not None:
++            del saved["options"][sizes[0]:]
++            del saved["estimates"][sizes[1]:]
++        self.__dict__ = saved
++
+     def receipt_load(self):
++        # A new joint sample can arrive after a vision gap. Never reuse an old load.
++        if self.sensor.stamp is None or time.monotonic()-self.sensor.stamp > MAX_GAP:
++            self.sensor.valid = False
++            self.sensor.force.zero_()
+         return self.sensor.force.clone(), self.sensor.valid
+ 
+-    def limit_response(self, tips, now):
++    def record_response(self, tips, now):
+         if not np.isfinite(tips).all():
+             raise ValueError("指尖坐标异常")
+         if self.yielding and self.origin_tip is None:
+@@ -188,9 +205,9 @@
+         if self.origin_tip is None:
+             return
+         elapsed = now-self.response_start
+-        if (self.total_response+elapsed >= MAX_RESPONSE_S
+-                or np.linalg.norm(tips-self.origin_tip, axis=1).max() >= MAX_TRAVEL_M):
+-            raise ValueError("柔顺响应超出实验时长或位移限制，本轮停止")
++        self.response_s = self.total_response + elapsed
++        travel = float(np.linalg.norm(tips-self.origin_tip, axis=1).max())
++        self.peak_travel_mm = max(self.peak_travel_mm, 1000*travel)
+         if not self.yielding:
+             self.total_response += elapsed
+             self.origin_tip = None
+@@ -198,24 +215,22 @@
+     def require_fresh(self, state):
+         now = time.monotonic()
+         require_joint_time(getattr(state, "joint_stamp", None), now)
+-        if self.sensor.stamp is not None:
+-            require_joint_time(self.sensor.stamp, now)
+ 
+     def predict(self, state, pose, *, previous_opening=None):
+         if not self.live:
+             # Read-only preview and preflight must never advance the estimator or PPO.
+             return MitStudent.predict(self, state, pose, previous_opening=previous_opening)
+         self.require_fresh(state)
+-        if self.yielding and not self.sensor.valid:
+-            raise ValueError("让位期间失去有效估力")
+         result = super().predict(state, pose, previous_opening=previous_opening)
+         self.yielding = bool(self.response.mix[0] > 0)
+-        self.limit_response(result[2], time.monotonic())
++        self.narrow_lift = bool(result[0][2] > 0 and state.width < .035)
++        self.record_response(result[2], time.monotonic())
+         return result
+ 
+     def diagnostics(self):
+         return dict(source_joint_time=self.sensor.stamp, source_ack=self.sensor.ack,
+                     force_n=self.sensor.force[0].tolist(), confidence=self.sensor.score,
++                    response_s=self.response_s, peak_travel_mm=self.peak_travel_mm, narrow_lift=self.narrow_lift,
+                     valid=self.sensor.valid, in_window=self.in_window, yielding=self.yielding)
+ 
+     def accept_receipt(self, packet, action_id, target):
+--- a/sim/piper_fast_grasp/student_trial.py
++++ b/sim/piper_fast_grasp/student_trial.py
+@@ -189,6 +189,10 @@
+ 
+     def sustained(self, pose, stamp):
+         above = pose is not None and pose[2]-self.anchor[2] >= self.lift_height
++        if above and self.mit:
++            # Keep the same lift scoring region without cutting the trajectory short.
++            above = (np.linalg.norm(pose[:2]-self.anchor[:2]) <= .045
++                     and pose[2]-self.anchor[2] <= self.lift_height+.045)
+         if self.timed:
+             samples = self.still_samples
+             if not above or (samples and stamp-samples[-1][0] > MAX_HOLD_SAMPLE_GAP):
+@@ -254,7 +258,8 @@
+                     self.wait_for_pose(stamp)
+                     return
+                 if now-self.last_cube_stamp > MAX_TABLE_HOLD:
+-                    raise ValueError("夹爪遮挡超过 0.50 s，未重新确认桌面方块")
++                    self.wait_for_pose(stamp)
++                    return
+             pose = self.last_cube_pose
+         else:
+             self.last_cube_pose, self.last_cube_stamp = pose.copy(), stamp
+@@ -282,6 +287,8 @@
+             if batch_by_arrival and min(stamp, state.stamp) <= self.batch_arrival_stamp:
+                 self.wait_for_pose(self.batch_arrival_stamp)
+                 return
++            if self.mit:
++                snapshot = self.ctrl.prediction_state()
+             prediction = self.predict(state, pose, self.last_cube_stamp)
+             action, desired, tips, inputs = prediction
+             if batch_by_arrival:
+@@ -315,7 +322,11 @@
+                           current_pose=pose.tolist(), action=action.tolist(), ik_target=desired.tolist(),
+                           action_id=action_id, **inputs)
+         if result == "wait_for_pose":
+-            raise ValueError("发送前视觉已过期，本轮停止，禁止重用未确认的柔顺动作")
++            # The bridge confirms it skipped publication. Never retry an unacknowledged send.
++            if self.mit:
++                self.ctrl.discard_prediction(snapshot)
++            self.wait_for_pose(stamp)
++            return
+         if self.mit:
+             self.ctrl.accept_receipt(result, action_id, target)
+         if self.timed and not self.mit:
+@@ -342,8 +353,6 @@
+         return action, target, tips
+ 
+     def wait_for_pose(self, stamp):
+-        if self.ctrl.yielding:
+-            raise ValueError("让位期间视觉中断，本轮停止")
+         # Keep the acknowledged position. Restart the slew from zero velocity
+         # and leave the last-command deadline running while vision catches up.
+         self.skipped_stamp = max(stamp, self.skipped_stamp) if self.skipped_stamp is not None else stamp
+--- a/sim/piper_fast_grasp/student_guard.py
++++ b/sim/piper_fast_grasp/student_guard.py
+@@ -34,7 +34,7 @@
+                 raise ValueError("起始夹爪开度须为 60–100 mm（训练值 76 mm）")
+             if np.any(abs(pose[:2]-area.center[:2]) > area.half_span) or abs(pose[2]-area.center[2]) > .018:
+                 raise ValueError("请把方块放在桌面黄框中")
+-        else:
++        elif not getattr(self, "mit", False):
+             ceiling = (LIFT_HEIGHT if self.policy_holds else .020) + .045
+             if np.linalg.norm(pose[:2]-anchor[:2]) > .045 or not -.018 <= pose[2]-anchor[2] <= ceiling:
+                 raise ValueError(f"已到本次方块位移边界（横向 45 mm，抬升 {ceiling*1000:.0f} mm）")
+--- a/sim/piper_fast_grasp/mit_student.py
++++ b/sim/piper_fast_grasp/mit_student.py
+@@ -272,8 +272,6 @@
+         tilt_weight = 1.
+         if getattr(self.actor, "lift_feedback", None) == TOPCAM_LIFT:
+             tilt_weight = lift_feedback(action, self.pending, self.progress, env.surface, self.period)
+-        if action[2] > 0 and width < .035:
+-            raise ValueError("夹爪已接近空夹目标，停止抬升")
+         action[4] = np.clip(action[4], -1., 1.)
+         opening = .05*(action[4]+1.)
+         target = np.r_[ik(env, q, width, action, tilt_weight=tilt_weight), opening]
+--- a/sim/piper_fast_grasp/residual_student.py
++++ b/sim/piper_fast_grasp/residual_student.py
+@@ -188,8 +188,6 @@
+             action = act[0].numpy().astype(float)
+             if not np.isfinite(action).all():
+                 raise ValueError('柔顺恢复动作无效')
+-            if action[2] > 0 and state.width < .035:
+-                raise ValueError('夹爪已接近空夹目标，停止抬升')
+             action[4] = np.clip(action[4], -1., 1.)
+             goal = ik(self.env, np.asarray(state.q), state.width, action, tilt_weight=float(weight[0]))
+             if self.wrist_reserve:
+--- a/scripts/student_right_bridge.py
++++ b/scripts/student_right_bridge.py
+@@ -291,7 +291,7 @@
+ 
+     previous_j4 = None
+ 
+-    def publish(target, observed_at, state, *, recovery_origin=None, wrist_home=False, mode=None, m_entry=False):
++    def publish(target, observed_at, state, *, recovery_origin=None, wrist_home=False, mode=None, m_entry=False, running_target=False):
+         nonlocal receipt, previous_j4
+         if m_entry and (not homing or policy or mode != "js" or receipt is None):
+             raise ValueError("J4 起点修正仅限 M 回位通道的首条 JS 指令")
+@@ -315,7 +315,7 @@
+             check_limits(state.q)
+             max_age = MAX_POSE_AGE if direct_mit else .15
+             if time.monotonic() > observed_at + max_age:
+-                if mode == "js" and state.js_ready:
++                if (mode == "js" and state.js_ready) or (direct_mit and running_target):
+                     # No ROS message has been published. Only a running target
+                     # may be skipped; mode-entry and hold must be confirmed.
+                     return False
+--- a/scripts/student_policy_bridge.py
++++ b/scripts/student_policy_bridge.py
+@@ -166,7 +166,7 @@
+         if self.timed and abs(target[7]-self.last_command[0][7]) > self.jaw_step+1e-8:
+             raise ValueError(f"夹爪目标超过训练单周期的 {1000*self.jaw_step:.1f} mm")
+         sent_at = time.monotonic()
+-        if self.publish(target, request["image_time"], state, mode=self.mode) is False:
++        if self.publish(target, request["image_time"], state, mode=self.mode, running_target=True) is False:
+             self.record("target_skipped", reason="视觉帧在发送前过期",
+                         image_time=request["image_time"], phase=request.get("phase"),
+                         action_id=request.get("action_id"))
+@@ -191,7 +191,7 @@
+     root = Path(__file__).resolve().parents[1]/"runs"/("student_topcam" if topcam else "student_js")
+     with trial_log(root) as record:
+         if topcam:
+-            record("topcam", policy="timing_10_v7_aug05c3", workspace=topcam,
++            record("topcam", variant="eval", policy="timing_10_v7_aug05c3", workspace=topcam,
+                    student_sha256="140e5b68577ea86e2369fdd6212487b484f934360eede1b8698e7e7c98c23962",
+                    scene="d435-right-20261214", control_hz=100)
+         receipts = []

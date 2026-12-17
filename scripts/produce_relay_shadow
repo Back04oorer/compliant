@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Standalone Legion preview. No student command pipe or motor publisher.
+set -eo pipefail
+cd "$(dirname "$(realpath "$0")")/.."
+j="$HOME/Brian/compliant/outputs/topcam_fp_timing_10_warm_100hz"
+base="$HOME/Brian/produce-once-20261216-r2"
+(cd "$base" && echo "685edfe5760e4439994f98ea54a11fc3af2bb1bf69f4fdd7b43ed346895d651f  once.sha256" | sha256sum --quiet -c - && sha256sum -c --quiet once.sha256)
+sha256sum -c --quiet shadow.sha256
+unset PYTHONHOME PYTHONPATH VIRTUAL_ENV LD_LIBRARY_PATH
+source "$j/.foundationpose/tools/preview_env.sh"
+export CUDA_HOME="$(realpath "$CUDA_HOME")"
+export TORCH_EXTENSIONS_DIR="$HOME/Brian/produce-fp-20261216/outputs/produce_fp/extensions"
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENCV_FOR_THREADS_NUM=1 MUJOCO_GL=egl
+export PYTHONDONTWRITEBYTECODE=1
+export PYTHONPATH="$j/runtime:$PWD:$j/.foundationpose/tools:$j/dual_arm_teleop/scripts:$PYTHONPATH"
+py="$(realpath "$j/.foundationpose/preview-env")/bin/python"
+exec "$py" -u -m sim.piper_fast_grasp.produce_relay_shadow "$@"

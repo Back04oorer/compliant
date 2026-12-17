@@ -1,8 +1,10 @@
+import fcntl
 import hashlib
 import os
 from pathlib import Path
 import shutil
 import pexpect
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -37,7 +39,7 @@ class TuiMenuTest(unittest.TestCase):
             install_driver(base, stub.read_text())
             with pexpect.spawn(str(base / "tui"), encoding="utf-8", timeout=5,
                                env=dict(os.environ, XDG_STATE_HOME=tmp)) as menu:
-                for choice in ("1", "3", "1", "b", "2"):
+                for choice in ("1", "2", "0", "1", "3"):
                     menu.expect_exact("选择 >")
                     menu.sendline(choice)
                 menu.expect_exact("driver right follower --require-up")
@@ -46,7 +48,47 @@ class TuiMenuTest(unittest.TestCase):
                 menu.sendline("q")
                 menu.expect(pexpect.EOF)
             self.assertEqual((work / "calls").read_text().splitlines(),
-                             ["right activate", "right leader --require-up", "right follower --require-up"])
+                             ["right activate", "right leader-no-feedback --require-up",
+                              "right leader --require-up", "right follower --require-up"])
+
+    def test_right_leader_feedback_modes(self):
+        # Exercise the preset and launch argument builder without CAN or ROS.
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "scripts/env").mkdir(parents=True)
+            (base / "install").mkdir()
+            (base / "install/local_setup.bash").touch()
+            for name in ("teleop", "scripts/use_teleop.sh", "scripts/run_teleop_dual.sh"):
+                shutil.copy2(ROOT / name, base / name)
+            (base / "scripts/dual_can.py").write_text(
+                'import sys\nassert sys.argv[1:] == ["leader", "--require-up"]\n')
+            (base / "scripts/env/pure_teleop_env.sh").write_text(
+                'export NERO_RIGHT_LEADER_CAN=test_l NERO_RIGHT_FOLLOWER_CAN=test_f\n'
+                'python3() { cat >/dev/null; }\n'
+                'ros2() { printf "%s\\n" "$@"; }\n')
+
+            def launch(*args):
+                return subprocess.run([base / "teleop", *args, "--require-up"], text=True,
+                                      capture_output=True, env={"HOME": tmp, "PATH": "/usr/bin:/bin"})
+
+            self.assertEqual(launch("leader-no-feedback").returncode, 2)
+            for mode, torque, mix in (("leader-no-feedback", "false", "gravity_only"),
+                                      ("leader", "true", "additive")):
+                result = launch("right", mode)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                args = result.stdout.splitlines()
+                self.assertIn("teleop.launch.py", args)
+                for arg in ("role:=leader", "master_slave_enable:=true", "mit_enable_pos:=true",
+                            "mit_enable_gravity:=true", "follower_control_mode:=mit_gravity",
+                            "enable_gripper:=true", "enable_gripper_haptic:=false",
+                            f"mit_enable_tor:={torque}", f"gravity_mix_mode:={mix}"):
+                    self.assertIn(arg, args)
+            with (base / ".cache/agilx-teleop/right.lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                for mode in ("leader", "leader-no-feedback"):
+                    result = launch("right", mode)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("右主臂已被占用", result.stderr)
 
     def test_live_logs_detach_deploy_reattach_and_stop(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -70,19 +112,20 @@ class TuiMenuTest(unittest.TestCase):
                     menu.expect_exact("选择 >")
                     menu.sendline(key)
                 choose("2")
+                choose("3")
                 menu.expect_exact("starting-up")
                 menu.expect_exact("feedback-ready")
                 menu.send("b")
-                choose("3")
                 choose("1")
                 menu.expect_exact("leader-ready")
                 menu.sendcontrol("c")
                 choose("b")
-                choose("8")
+                choose("7")
                 for key in ("1", "3", "b"):
                     menu.expect_exact("TopCam >")
                     menu.sendline(key)
                 choose("2")
+                choose("3")
                 menu.expect_exact("feedback-ready")
                 menu.sendcontrol("c")
                 menu.expect_exact("right follower 已停止")
@@ -116,10 +159,10 @@ class TuiMenuTest(unittest.TestCase):
                        PYTHONHOME="/ros", VIRTUAL_ENV="/other", LD_LIBRARY_PATH="/other")
             project = base / "camera_calibration"
             with pexpect.spawn(str(base / "tui"), encoding="utf-8", timeout=5, env=env) as menu:
-                menu.expect_exact("7. TopCam 相机标定")
+                menu.expect_exact("6. TopCam 相机标定")
                 menu.expect_exact("选择 >")
                 self.assertFalse((project / "args").exists())
-                menu.sendline("7")
+                menu.sendline("6")
                 menu.expect_exact("rgb-ready")
                 self.assertEqual((project / "args").read_text().splitlines(), [
                     "run", "--locked", "--no-dev", "--extra", "realsense",
@@ -131,7 +174,7 @@ class TuiMenuTest(unittest.TestCase):
                 menu.expect_exact("选择 >")
                 with self.assertRaises(ProcessLookupError):
                     os.kill(int((project / "pid").read_text()), 0)
-                menu.sendline("7")
+                menu.sendline("6")
                 menu.expect_exact("异常退出（7）")
                 menu.expect_exact("选择 >")
                 menu.sendline("q")

@@ -1,0 +1,179 @@
+--- a/sim/piper_fast_grasp/student_right.py
++++ b/sim/piper_fast_grasp/student_right.py
+@@ -33,4 +33,5 @@
+ from .model import D435_CUBE
+ from .mit_tracking import CameraFeedback, check_tracking, predict_seed
++from .cube_visibility import gripper_occlusion, surrounding_support
+ 
+ ROOT = Path(__file__).resolve().parents[2]
+@@ -160,4 +161,6 @@
+     bounds: np.ndarray | None = None
+     predicted_shift: np.ndarray | None = None
++    occluded: bool = False
++    depth_source: str = "center"
+ 
+ 
+@@ -169,6 +172,18 @@
+         seed, displacement = predict_seed(tracker.est.pose_last, transform[:3, :3], last_tip, tip, width)
+         tracker.est.pose_last = seed
+-    T = tracker.estimate_pose(frame.image, frame.depth, K)
+-    depth_support(T, frame.depth, K)
++    try:
++        T = tracker.estimate_pose(frame.image, frame.depth, K)
++        try:
++            depth_support(T, frame.depth, K)
++        except ValueError:
++            if not surrounding_support(T[:3, 3], frame.depth, K):
++                raise
++            frame.depth_source = "surrounding"
++    except ValueError:
++        # Keep rejected estimates out of the tracker and the measured pose stream.
++        frame.occluded = gripper_occlusion(previous, tip, transform, frame.depth, K)
++        frame.depth_source = "occluded" if frame.occluded else "rejected"
++        raise
++    # A depth-supported but conflicting location is not a missing measurement.
+     pose = policy_pose(T, transform, previous[3:], CUBE_SYMMETRIES)
+     check_tracking(pose, previous, displacement)
+@@ -271,4 +286,6 @@
+                             raise
+                         frame.error = str(exc)
++                        if not frame.occluded:
++                            frame.depth_source = "rejected"
+                         if validated_seed is not None:
+                             tracker.est.pose_last = validated_seed
+@@ -331,5 +348,5 @@
+     print(f"右从臂 {binding} → {interface}，D435i {serial}", flush=True)
+     print(f"Student 权重 {checkpoint.relative_to(ROOT)}", flush=True)
+-    label = "TopCam P · V7 PPO + Legion 估力" if topcam else ("MIT 辨识版" if mit else "JS 先张爪版")
++    label = "TopCam J · V7 PPO + Legion 估力 · 遮挡保持" if topcam else ("MIT 辨识版" if mit else "JS 先张爪版")
+     hz = ctrl.control_hz if mit else round(1/PERIOD)
+     controls = (f"READY 后 N 走 {BATCH_SIZE} 步，G 连续，S 用 MIT 保持末条七轴和开度目标，Q 退出。"
+@@ -453,8 +470,13 @@
+                             trial.start("step" if key == ord("n") else "run", state, frame.pose, frame.stamp)
+                         elif trial.mode in ("step", "run", "verify"):
+-                            result = trial.tick(state, frame.pose, frame.stamp)
++                            result = trial.tick(state, frame.pose, frame.stamp, depth_source=frame.depth_source)
+                         label = trial.status
+                         if frame.pose is None and trial.mode in ("idle", "step", "run"):
+-                            label = f"LAST SEEN {checked_at-trial.last_cube_stamp:.2f} s | {label}"
++                            source = "OCCLUDED" if frame.occluded and result is not None else "LAST SEEN"
++                            label = f"{source} {checked_at-trial.last_cube_stamp:.2f} s | {label}"
++                            if source == "OCCLUDED":
++                                reason = ""
++                        elif frame.depth_source == "surrounding":
++                            label = "PARTIAL | " + label
+                         if trial.mode == "idle" and state.ready and frame.pose is not None:
+                             result = ctrl.predict(state, frame.pose)
+--- a/sim/piper_fast_grasp/student_trial.py
++++ b/sim/piper_fast_grasp/student_trial.py
+@@ -6,6 +6,8 @@
+ 
+ from .measured_control import HOLD_SECONDS, LIFT_HEIGHT, MAX_A, MAX_V, PERIOD, slew
++from .cube_visibility import MAX_TABLE_HOLD
+ 
+-MAX_POSE_AGE = .15
++MAX_POSE_AGE = .200  # capture to policy evaluation and command dispatch
++MAX_HOLD_SAMPLE_GAP = .150  # continuity of measured lift verification
+ BATCH_SIZE = 10
+ STARTUP_SECONDS = .14
+@@ -87,4 +89,5 @@
+         self.anchor = self.frozen = None
+         self.last_cube_pose = self.last_cube_stamp = None
++        self.lift_observed = False
+         self.ref = None
+         self.steps = 0
+@@ -161,5 +164,5 @@
+         pose_age, can_age = now-stamp, now-state.stamp
+         stale = []
+-        if not 0 <= pose_age <= MAX_POSE_AGE:
++        if not stamp <= now <= stamp + MAX_POSE_AGE:
+             stale.append("FoundationPose 方块位姿")
+         if not 0 <= can_age <= .15:
+@@ -167,5 +170,5 @@
+         if stale:
+             raise ValueError(f"{'和'.join(stale)}时间戳超出范围（位姿 {pose_age*1000:.0f} ms，"
+-                             f"CAN {can_age*1000:.0f} ms，允许 0–150 ms）")
++                             f"允许 0–{MAX_POSE_AGE*1000:.0f} ms，CAN {can_age*1000:.0f} ms，允许 0–150 ms）")
+ 
+     def stop(self, reason, *, terminal=False, keep_target=False):
+@@ -189,5 +192,5 @@
+         if self.timed:
+             samples = self.still_samples
+-            if not above or (samples and stamp-samples[-1][0] > MAX_POSE_AGE):
++            if not above or (samples and stamp-samples[-1][0] > MAX_HOLD_SAMPLE_GAP):
+                 samples.clear()
+             if not above:
+@@ -202,13 +205,13 @@
+             self.hold_stamp = self.last_pose_stamp = None
+             return False
+-        if self.hold_stamp is None or stamp-self.last_pose_stamp > MAX_POSE_AGE:
++        if self.hold_stamp is None or stamp-self.last_pose_stamp > MAX_HOLD_SAMPLE_GAP:
+             self.hold_stamp = stamp
+         self.last_pose_stamp = stamp
+         return stamp-self.hold_stamp >= HOLD_SECONDS
+ 
+-    def tick(self, state, pose, stamp):
++    def tick(self, state, pose, stamp, *, depth_source="center"):
+         now = time.monotonic()
+         moving = self.mode in ("step", "run")
+-        pose_late = now-stamp > MAX_POSE_AGE
++        pose_late = now > stamp + MAX_POSE_AGE
+         if not (moving and pose_late and 0 <= now-state.stamp <= .15):
+             self.check_age(state, stamp)
+@@ -232,5 +235,5 @@
+         self.awaiting_js = False
+         if now-self.last > .15 and self.skipped_stamp is not None:
+-            raise ValueError("超过 150 ms 未能续发新鲜视觉目标")
++            raise ValueError("等待视觉更新期间，策略指令间隔超过 150 ms")
+         confirmed = state.ready if self.mit else state.js_ready
+         if not confirmed or now-self.last > .15:
+@@ -244,9 +247,18 @@
+         if held_pose:
+             if self.mit:
+-                self.wait_for_pose(stamp)
+-                return
++                if depth_source != "occluded" or self.last_cube_pose is None:
++                    self.wait_for_pose(stamp)
++                    return
++                if (self.lift_observed or abs(self.last_cube_pose[2]-self.area.center[2]) > .010
++                        or stamp <= self.last_cube_stamp):
++                    self.wait_for_pose(stamp)
++                    return
++                if now-self.last_cube_stamp > MAX_TABLE_HOLD:
++                    raise ValueError("夹爪遮挡超过 0.50 s，未重新确认桌面方块")
+             pose = self.last_cube_pose
+         else:
+             self.last_cube_pose, self.last_cube_stamp = pose.copy(), stamp
++            if self.mit and pose[2] - self.anchor[2] > .015:
++                self.lift_observed = True
+         if not self.policy_holds and not held_pose and pose[2]-self.anchor[2] >= self.lift_height:
+             self.stop("MIT | verifying 20 mm lift", terminal=True, keep_target=True)
+@@ -300,5 +312,5 @@
+         self.ctrl.require_fresh(state)
+         result = self.rpc("target", target=target.tolist(), image_time=stamp, phase=self.mode,
+-                          current_pose_time=self.last_cube_stamp, pose_held=held_pose,
++                          current_pose_time=self.last_cube_stamp, pose_held=held_pose, depth_source=depth_source,
+                           current_pose=pose.tolist(), action=action.tolist(), ik_target=desired.tolist(),
+                           action_id=action_id, **inputs)
+--- a/scripts/student_right_bridge.py
++++ b/scripts/student_right_bridge.py
+@@ -23,4 +23,5 @@
+ from right_pair import local_controllers
+ from student_feedback import LiveFeedback, snapshot
++from sim.piper_fast_grasp.student_trial import MAX_POSE_AGE
+ 
+ NS = "/slave_right"
+@@ -313,10 +314,11 @@
+         if policy:
+             check_limits(state.q)
+-            if time.monotonic()-observed_at > .15:
++            max_age = MAX_POSE_AGE if direct_mit else .15
++            if time.monotonic() > observed_at + max_age:
+                 if mode == "js" and state.js_ready:
+                     # No ROS message has been published. Only a running target
+                     # may be skipped; mode-entry and hold must be confirmed.
+                     return False
+-                raise ValueError("发送前观测已过期")
++                raise ValueError(f"发送前观测已过期（上限 {max_age*1000:.0f} ms）")
+         msg = JointState()
+         msg.header.stamp = node.get_clock().now().to_msg()

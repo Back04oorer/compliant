@@ -1,0 +1,160 @@
+--- a/verify.py
++++ b/verify.py
+@@ -34,7 +34,7 @@
+         now = time.monotonic()
+         return Snapshot(q, [0.]*7, now, now-.004)
+ 
+-    def fake_send(target, stamp, state, *, mode):
++    def fake_send(target, stamp, state, *, mode, running_target=False):
+         assert mode == "direct_mit" and target == q+[.076]
+         sent.append(mode)
+         return True
+@@ -152,8 +152,17 @@
+         tick()
+         assert len(ctrl.sensor.history) == 1
+         skip = True
+-        denied(tick)
+-        assert len(ctrl.sensor.history) == 1
++        prior_steps = trial.steps
++        before = ctrl.clock, len(ctrl.options), len(ctrl.estimates)
++        previous = ctrl.response.action.clone()
++        tick()
++        assert (ctrl.clock, len(ctrl.options), len(ctrl.estimates)) == before
++        assert torch.equal(previous, ctrl.response.action)
++        assert len(ctrl.sensor.history) == 1 and trial.steps == prior_steps
++        skip = False
++        tick()
++        assert len(ctrl.sensor.history) == 2 and trial.steps == prior_steps+1
++        assert ctrl.clock == before[0]+1
+         trial.stop("skip", terminal=True)
+         assert events[-1] == ("hold", dict(reason="skip",keep_target=False))
+         assert trial.mode == "done" and not ctrl.sensor.history
+@@ -163,23 +172,31 @@
+         trial.start("run", state, pose, clock.now)
+         tick()
+         clock.now += .06
+-        before = len(events)
+-        denied(tick)
+-        assert len(events) == before
++        denied(lambda: ctrl.require_fresh(state))
++        ctrl.sensor.force.fill_(2.)
++        ctrl.sensor.valid = True
++        force, valid = ctrl.receipt_load()
++        assert not valid and not force.any()
++        tick()
++        assert trial.steps == 2 and not ctrl.sensor.valid
+         trial.stop("stale", terminal=True)
+         ctrl.progress = None
+         trial = st.StudentTrial(ctrl, area, rpc)
+         trial.start("run", state, pose, clock.now)
+         tick()
+         ctrl.yielding = True
+-        denied(lambda: trial.wait_for_pose(clock.now))
++        trial.wait_for_pose(clock.now)
++        tick()
++        assert trial.steps == 2 and trial.mode == "run"
+         trial.stop("vision", terminal=True)
+         assert not ctrl.live and not events[-1][1]["keep_target"]
+         ctrl.yielding = True
+         zero = np.zeros((2,3))
+-        ctrl.limit_response(zero, 1.)
+-        denied(lambda: ctrl.limit_response(zero, 1.751))
+-        denied(lambda: ctrl.limit_response(zero+.04, 1.2))
++        ctrl.reset_metrics()
++        ctrl.record_response(zero, 1.)
++        ctrl.record_response(zero+.04, 3.)
++        assert ctrl.response_s == 2. and ctrl.peak_travel_mm > 65
++        denied(lambda: ctrl.record_response(zero+np.nan, 3.01))
+         ctrl.end()
+ 
+     s = ctrl.sensor
+@@ -199,6 +216,12 @@
+     assert s.valid
+     s.consume(dict(data, joint_stamp=t, ack=t+.010), 1, target, t+.011)
+     assert not s.valid and not s.force.any()
++    for dt in [.030599]*6 + [.010]*10:
++        t += dt
++        s.consume(dict(data, joint_stamp=t, ack=t+.005), 1, target, t+.006)
++        if dt > .025:
++            assert not s.valid and not s.force.any()
++    assert s.valid
+     s.clear()
+     elapsed = []
+     for j in range(160):
+@@ -206,7 +229,7 @@
+         before = time.perf_counter()
+         s.consume(dict(data, joint_stamp=t, ack=t+.005), 1, target, t+.006)
+         elapsed.append(1000*(time.perf_counter()-before))
+-    print("Offline controller OK, N/G, stale/drop/duplicate/timing/vision/travel guards. Observer P50/95/99 ms",
++    print("Offline controller OK, N/G, stale feedback, vision recovery, response logging. Observer P50/95/99 ms",
+           np.round(np.percentile(elapsed[10:], [50,95,99]),3))
+ 
+ 
+--- a/tests/check_topcam_timing_vision.py
++++ b/tests/check_topcam_timing_vision.py
+@@ -156,9 +156,17 @@
+     def test_deadline_not_reset_by_hidden_frames(self):
+         for _ in range(15):
+             self.tick()
+-        with self.assertRaisesRegex(ValueError,"遮挡"):
+-            self.tick()
++        self.tick()
+         self.assertEqual(self.run_j.steps,15)
++        self.tick(self.pose,"center")
++        self.assertEqual(self.run_j.steps,16)
++
++    def test_wait_does_not_extend_watchdog(self):
++        for _ in range(4):
++            self.tick(source="rejected")
++        with self.assertRaisesRegex(ValueError,"150 ms"):
++            self.tick(source="rejected")
++        self.assertEqual(self.run_j.steps,0)
+ 
+     def test_pose_age_boundary(self):
+         for age in (.1505, .180, .200):
+@@ -182,17 +190,30 @@
+             self.tick(self.pose, "center", age=.180)
+ 
+     def test_no_camera_or_can_bypass(self):
+-        for args in (dict(age=.201),dict(can_age=.16),dict(source="rejected")):
+-            with self.assertRaises(ValueError):
+-                self.tick(**args)
++        with self.assertRaises(ValueError):
++            self.tick(can_age=.16)
++        self.tick(age=.201)
++        self.tick(source="rejected")
+         self.assertEqual(self.run_j.steps,0)
++        self.tick(self.pose,"center")
++        self.assertEqual(self.run_j.steps,1)
++
++    def test_outside_scoring_region_does_not_end_motion_or_pass(self):
++        for dx, dz in ((.046,.21),(0.,.25)):
++            pose = self.pose.copy()
++            pose[:3] += [dx,0.,dz]
++            for _ in range(35):
++                self.tick(pose,"center")
++            self.assertFalse(self.run_j.still_samples)
++            self.assertEqual(self.run_j.mode,"run")
++        self.assertEqual(self.run_j.steps,70)
+ 
+     def test_no_lift_credit(self):
+         lifted = self.pose.copy()
+         lifted[2] += .21
+         self.tick(lifted,"center")
+-        with self.assertRaises(ValueError):
+-            self.tick()
++        self.tick()
++        self.assertFalse(self.run_j.still_samples)
+         self.assertEqual(self.run_j.steps,1)
+         self.assertNotIn("Measured",self.run_j.status)
+ 
+--- a/tests/test_topcam_timing_home.py
++++ b/tests/test_topcam_timing_home.py
+@@ -191,6 +191,7 @@
+         send(cmd, 10.-age, state, mode="direct_mit")
+     with pytest.raises(ValueError, match="200 ms"):
+         send(cmd, 9.799, state, mode="direct_mit")
++    assert send(cmd, 9.799, state, mode="direct_mit", running_target=True) is False
+     state.stamp = 9.849
+     with pytest.raises(ValueError, match="CAN"):
+         send(cmd, 9.82, state, mode="direct_mit")

@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+set -eo pipefail
+cd "$(dirname "$(realpath "$0")")"
+export NERO_TELEOP_SCOPE=dual
+if [[ "${1:-}" == right ]]; then export NERO_TELEOP_SCOPE=right; shift; fi
+usage='用法: ./teleop [right] check|follower|leader 或 ./teleop right activate|pair|leader-no-feedback|follower-soft|follower-half|follower-35|follower-v21|follower-v30|follower-v31'
+case "${1:-help}" in
+    help|-h|--help) echo "$usage"; exit 0 ;;
+    activate|pair|leader-no-feedback|follower-soft|follower-half|follower-35|follower-v21|follower-v30|follower-v31) [[ "$NERO_TELEOP_SCOPE" == right ]] || { echo "$usage" >&2; exit 2; }; mode="$1" ;;
+    check|follower|leader) mode="$1" ;;
+    *) echo "$usage" >&2; exit 2 ;;
+esac
+shift
+unset CONDA_PREFIX VIRTUAL_ENV PYTHONHOME PYTHONPATH AMENT_PREFIX_PATH CMAKE_PREFIX_PATH COLCON_PREFIX_PATH NERO_LOADED_CONFIG
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+soft_profile=
+if [[ "$mode" == follower-* ]]; then
+    if [[ $# != 1 || "$1" != --require-up ]]; then
+        echo "柔顺档仅支持 right $mode --require-up" >&2
+        exit 2
+    fi
+    soft_profile=$mode
+    v21="$PWD/scripts/impedance_follower.py"
+    mode=follower
+    # Resolve the same installation as the shared follower before sourcing ROS.
+    cd ../outputs/topcam_fp_student_20261214_100hz
+    if [[ ! -x dual_arm_teleop/teleop ]] || ! sha256sum --quiet -c topcam.sha256; then
+        echo '新版右从臂驱动缺失或部署校验失败，未启动柔顺档。' >&2
+        exit 1
+    fi
+    cd dual_arm_teleop
+fi
+export NERO_CONFIG="$PWD/config/local.env"
+source scripts/use_teleop.sh
+if [[ "$mode" == activate ]]; then
+    exec /usr/bin/python3 scripts/dual_can.py activate
+fi
+teleop_preset_nero_gripper_v112_no_camera
+if [[ "$mode" == leader-no-feedback ]]; then
+    mode=leader
+    export MIT_ENABLE_TOR=false GRAVITY_MIX_MODE=gravity_only ENABLE_GRIPPER_HAPTIC=false
+elif [[ -n "$soft_profile" ]]; then
+    # The preset clears overrides. All profiles use the same follower lock.
+    # For 50% and 35%, scale KD by the square root of the KP ratio.
+    case "$soft_profile" in
+        follower-soft)
+            export FOLLOWER_MIT_KP='[6.8, 6.8, 6.8, 6.8, 5.1, 4.25, 2.55]'
+            export FOLLOWER_MIT_KD='[0.8, 0.8, 0.8, 0.7, 0.5, 0.4, 0.3]' ;;
+        follower-half)
+            export FOLLOWER_MIT_KP='[4.0, 4.0, 4.0, 4.0, 3.0, 2.5, 1.5]'
+            export FOLLOWER_MIT_KD='[0.566, 0.566, 0.566, 0.495, 0.354, 0.283, 0.212]' ;;
+        follower-35|follower-v21|follower-v30|follower-v31)
+            export FOLLOWER_MIT_KP='[2.8, 2.8, 2.8, 2.8, 2.1, 1.75, 1.05]'
+            export FOLLOWER_MIT_KD='[0.473, 0.473, 0.473, 0.414, 0.296, 0.237, 0.177]' ;;
+        *) echo "$usage" >&2; exit 2 ;;
+    esac
+    echo "右从臂 · 柔顺试验档 $soft_profile（仅空载遥操作） KP=$FOLLOWER_MIT_KP KD=$FOLLOWER_MIT_KD"
+fi
+if [[ ! -r install/local_setup.bash ]]; then
+    echo '请先运行 ./scripts/build_ros2.sh --build-only' >&2
+    exit 1
+fi
+# A policy driver and a teleop follower must never write to the same CAN bus.
+if [[ "$mode" == follower || "$mode" == pair ]]; then
+    mkdir -p "$HOME/.cache/agilx-teleop"
+    exec 9>"$HOME/.cache/agilx-teleop/follower.lock"
+    flock -n 9 || { echo '从臂驱动已被占用，请先退出已有的遥操作或部署驱动。' >&2; exit 1; }
+fi
+if [[ "$mode" == pair ]]; then
+    exec /usr/bin/python3 scripts/right_pair.py
+fi
+if [[ "$mode" == leader && "$NERO_TELEOP_SCOPE" == right ]]; then
+    # Share the pair launcher's lock across both right-leader modes.
+    mkdir -p "$HOME/.cache/agilx-teleop"
+    exec 8>>"$HOME/.cache/agilx-teleop/right.lock"
+    flock -n 8 || { echo '右主臂已被占用，请先退出原主臂。' >&2; exit 1; }
+fi
+/usr/bin/python3 scripts/dual_can.py "$mode" "$@"
+if [[ "$mode" == leader && "$MIT_ENABLE_TOR" == false ]]; then
+    echo '右主臂 · 力反馈关闭（保留重力补偿、关节阻尼和夹爪开度跟随）'
+fi
+if [[ "$mode" != check ]]; then
+    if [[ "$soft_profile" == follower-v21 || "$soft_profile" == follower-v30 || "$soft_profile" == follower-v31 ]]; then
+        [[ -r "$v21" ]] || { echo '缺少自适应控制入口。' >&2; exit 1; }
+        if [[ "$soft_profile" == follower-v31 ]]; then
+            [[ -p "${BRIAN_CAL_FIFO:-}" ]] || { echo 'V3.1 需要 TUI 校准通道。' >&2; exit 1; }
+            v21="$v21 --calibrated"
+            echo 'NEXT V3.1 · 空载校准前保持柔顺，手动校准后才允许自适应回位。'
+        elif [[ "$soft_profile" == follower-v30 ]]; then
+            v21="$v21 --gru"
+            echo 'NEXT V3.0 GRU · 仅空载遥操作，尚未真机验证，轻触可能提前增硬或不回位。'
+        else
+            echo 'NEXT V2.1 · 仅空载遥操作，轻触可能提前增硬。等待模型、主臂和连续反馈。'
+        fi
+        # An explicit ROS scheduling prefix overrides the launch prefix. Apply
+        # the same nice setting to the launch group so only the arm node is wrapped.
+        export NERO_CONTROL_SCHED_POLICY=off
+        exec nice -n "$NERO_CONTROL_SCHED_NICE" ./scripts/run_teleop_dual.sh "$mode" \
+            --launch-prefix "/usr/bin/python3 -B $v21" --launch-prefix-filter '^nero_ctrl_node$'
+    fi
+    exec ./scripts/run_teleop_dual.sh "$mode"
+fi

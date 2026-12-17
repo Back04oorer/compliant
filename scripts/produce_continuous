@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$(realpath "$0")")/.."
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+if (( $# == 0 )); then set -- --view; fi
+for arg in "$@"; do
+    if [[ "$arg" == --video* ]]; then export MUJOCO_GL=egl; fi
+done
+exec .venv-lift/bin/python -m sim.piper_fast_grasp.produce_continuous "$@"

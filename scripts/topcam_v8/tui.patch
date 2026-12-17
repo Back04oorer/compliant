@@ -1,0 +1,78 @@
+--- a/tui
++++ b/tui
+@@ -138,7 +138,7 @@
+   echo '  5. 录制（夹爪原始数据 / NEXT 动作示范）'
+   echo '  6. NEXT 右从臂外力矩估计（检查、训练、推理）'
+   echo '  7. TopCam 相机标定（RGB 内参 / 右臂笔尖手眼标定 · A4）'
+-  echo '  8. TopCam 蒸馏 Student · 右臂抓取（100 Hz MIT + FoundationPose） / V7 柔顺仿真'
++  echo '  8. TopCam 蒸馏 Student · 右臂抓取（100 Hz MIT + FoundationPose） / V7 柔顺仿真 / P 柔顺真机实验'
+   echo '  q. 退出'
+ }
+ 
+@@ -150,18 +150,22 @@
+     echo '  F. 录像 · 六档推力，各推 2 s     T. 录像 · 不同持续时间     A. 录像 · 不同起推时刻'
+     echo '  1. 离线核对模型、标定与首步     4. 离线抓取自检（不接相机或机械臂）'
+     echo '  2. 只读相机预览与首步推理（需已有反馈）     R. 离线回放历史抓取反馈'
+-    echo '  3. 真机控制未开放，估力反馈时序尚未校准'
++    echo '  3. V 仍为仿真版。P 切到独立的真机实验版（先测无推）'
+     echo '  C 居中版 / S 原版 / W 宽区版 / b 返回主菜单'
+     return 0
+   fi
+   echo 'TopCam 蒸馏 Student · 100 Hz MIT 重力补偿 · 30 Hz FoundationPose'
+   case "${1:-centered}" in
++    legion) echo '  当前 P · 实验真机 · 20 × 30 cm 居中 · V7 PPO + Legion XYZ 估力'
++            echo '  首测请勿施加外力。让位限时 0.75 s、指尖偏移限 65 mm。S 是保持，非急停。'
++            echo '  K. 查看最近抓取成功率和让位步数（Q 关闭抓取窗口后查看）' ;;
+     centered) echo '  当前 20 × 30 cm 相机居中版 · 抬升反馈，近基座边缘可能出画' ;;
+     wide) echo '  当前 30 × 30 cm 实验版，抬升到边缘可能出画' ;;
+     student) echo '  当前 5 × 9 cm' ;;
+   esac
+   echo '  c 居中 20 × 30 cm（默认） / s 原版 5 × 9 cm / w 实验版 30 × 30 cm'
+   echo '  V. V7 柔顺 PPO · 交互仿真、只读预览与回放'
++  echo '  P. 柔顺真机实验 · V7 PPO + Legion 估力（先测无推）'
+   if [[ -n "$follower_pid" ]]; then
+     echo "  本窗口右从臂 $follower_profile PID $follower_pid，真机部署仅支持标准档，请先停止右主臂。"
+   else
+@@ -203,12 +207,14 @@
+ 
+ topcam_session() {
+   local choice mode status policy=centered candidate="$topcam_centered_dir"
++  local legion_pin=LEGION_SHA256
+   while true; do
+     check_follower
+     topcam_menu "$policy"
+     read -rp 'TopCam > ' choice || exit 0
+     case "$choice" in
+       v|V) policy=v7; candidate=; continue ;;
++      p|P) policy=legion; candidate=../outputs/topcam_fp_compliant_08_100hz; continue ;;
+       c|C) policy=centered; candidate="$topcam_centered_dir"; continue ;;
+       s|S) policy=student; candidate="$topcam_dir"; continue ;;
+       w|W) policy=wide; candidate="$topcam_wide_dir"; continue ;;
+@@ -229,7 +235,9 @@
+         fi
+         mode=deploy ;;
+       4) mode=offline ;;
+-      *) echo '请输入 1 至 4、c、s、w、v 或 b。'; continue ;;
++      k|K) if [[ "$policy" != legion ]]; then echo '从 P 查看实验抓取记录。'; continue; fi
++           mode=results ;;
++      *) echo '请输入 1 至 4、c、s、w、v、p 或 b。'; continue ;;
+     esac
+     if [[ ! -x "$candidate/scripts/student_right" || ! -f "$candidate/topcam.sha256" ]]; then
+       echo "未找到完整的 TopCam 部署目录 $candidate" >&2
+@@ -237,7 +245,15 @@
+     fi
+     # Keep the TUI-owned follower running while the foreground command exits.
+     status=0
+-    foreground "$candidate/scripts/student_right" topcam "$mode" "$policy" || status=$?
++    if [[ "$policy" == legion ]]; then
++      if ! (cd "$candidate" && echo "$legion_pin  topcam.sha256" | sha256sum --quiet -c - && sha256sum --quiet -c topcam.sha256); then
++        echo 'P 实验版校验未通过，未启动任何策略。' >&2
++        continue
++      fi
++      BRIAN_LEGION_PIN="$legion_pin" foreground "$candidate/scripts/student_right" topcam "$mode" "$policy" || status=$?
++    else
++      foreground "$candidate/scripts/student_right" topcam "$mode" "$policy" || status=$?
++    fi
+     if (( status != 0 && status != 130 )); then
+       echo "TopCam 操作未完成（$status），请检查上方提示。" >&2
+     fi

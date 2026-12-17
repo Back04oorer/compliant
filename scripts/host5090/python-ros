@@ -1,0 +1,11 @@
+#!/bin/sh
+# ROS launch scripts refer to /usr/bin/python3. Never export this ABI to the GPU interpreter.
+set -eu
+release="${BRIAN_5090_RELEASE:?}"
+base="$release/runtime/usr"
+case "${2:-}" in
+    */next_nero/guide_window.py) export PYTHONPATH="$release/guide" ;;
+esac
+export PYTHONPATH="${PYTHONPATH:+$PYTHONPATH:}$base/lib/python3/dist-packages"
+export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$release/lib:$base/lib/x86_64-linux-gnu"
+exec "$base/bin/python3.12" "$@"

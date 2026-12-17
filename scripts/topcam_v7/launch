@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# V7 has no motor-command entry point. Keep the wrapper independent of ROS.
+set -eo pipefail
+cd "$(dirname "$(realpath "$0")")"
+base="$(realpath ../topcam_fp_center_20x30_02_100hz)"
+case "${1:-}" in
+  check|preview|offline|logs|demo|demo-check|duration|forces|onsets) ;;
+  *) echo "V7 仅供离线仿真与只读预览，未开放电机控制。" >&2; exit 2 ;;
+esac
+[[ $# == 1 ]] || exit 2
+sha256sum --quiet -c v7.sha256
+case "$1" in
+  forces|duration|onsets)
+    case "$1" in
+      forces) film=NERO_two_seconds ;;
+      duration) film=NERO_duration ;;
+      onsets) film=NERO_onset ;;
+    esac
+    exec ffplay -nostats -loglevel error -autoexit -x 1152 -y 648 "videos/$film.mp4" ;;
+esac
+echo "154355dc26e76b0253e1edc81d5e3bc46fedb88603cad8a24639ae7d18a2cb6c  $base/topcam.sha256" | sha256sum --quiet -c -
+(cd "$base" && sha256sum --quiet -c topcam.sha256)
+unset PYTHONHOME PYTHONPATH VIRTUAL_ENV LD_LIBRARY_PATH BRIAN_STUDENT_MUX_ID BRIAN_STUDENT_TOPCAM
+export PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENCV_FOR_THREADS_NUM=1
+case "$1" in
+  preview) source "$base/dual_arm_teleop/config/local.env" ;;
+  logs)
+    dump=$(mktemp)
+    trap 'unlink "$dump"' EXIT
+    (source /opt/ros/jazzy/setup.bash; /usr/bin/python3 read_bags.py "$base/runs/student_topcam") > "$dump" ;;
+esac
+source "$base/.foundationpose/tools/preview_env.sh"
+export PYTHONPATH="$PWD/runtime:$PWD:$base/.foundationpose/tools:$base/dual_arm_teleop/scripts:$PYTHONPATH"
+export CUDA_CACHE_DISABLE=1
+py="$base/.foundationpose/preview-env/bin/python"
+demo=outputs/pose_student/compliant_duration_07/mujoco_demos/live.py
+case "$1" in
+  demo)
+    echo '仅 MuJoCo，空格运行，D 切换时长，F 切换力度，G 随机施力，T 随机起推，Esc 退出。'
+    exec "$py" -u "$demo" ;;
+  demo-check) export MUJOCO_GL=egl; exec "$py" -u "$demo" --check ;;
+  logs) "$py" -u session.py logs "$dump" ;;
+  *) exec "$py" -u session.py "$1" ;;
+esac

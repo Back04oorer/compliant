@@ -1,0 +1,2 @@
+# Only the calibrated D435i. The active local desktop session gets USB access.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="8086", ATTR{idProduct}=="0b3a", ATTR{serial}=="947522072236", TAG+="uaccess"

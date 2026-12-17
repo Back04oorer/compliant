@@ -72,6 +72,15 @@ def preview(args):
             time.sleep(.04)
 
 
+def model_directory(args, root):
+    if args.run is not None:
+        return args.run
+    files = sorted((root/"models").glob("*/nero_single_*/validation.json"))
+    if not files:
+        raise ValueError("没有已训练的 MIT 模型，请先完成录制和训练")
+    return files[-1].parent
+
+
 def observe(args, root, metadata):
     binding = metadata["binding"]
     if not binding:
@@ -85,12 +94,7 @@ def observe(args, root, metadata):
     end = cue(0)["end"]
     extra = 0
     if args.action == "monitor":
-        run = args.run
-        if run is None:
-            files = sorted((root/"models").glob("*/nero_single_*/validation.json"))
-            if not files:
-                raise ValueError("没有已训练的 MIT 模型，请先完成录制和训练")
-            run = files[-1].parent
+        run = model_directory(args, root)
         print("只读推理，模型", run)
         monitor = Monitor(run, metadata)
     if args.action == "record":
@@ -217,7 +221,14 @@ def observe(args, root, metadata):
 def execute(args):
     meta = profile(MODE, os.environ.get("NERO_RIGHT_FOLLOWER_CAN", ""))
     root = args.root/MODE
-    if args.action == "preview":
+    if args.action == "twin":
+        try:
+            os.environ.setdefault("MUJOCO_GL", "egl")
+            from .twin_session import run
+            run(args, root, meta, model_directory(args, root))
+        except ImportError as exc:
+            raise RuntimeError(f"数字孪生依赖不可用，{exc}") from exc
+    elif args.action == "preview":
         preview(args)
     elif args.action == "coverage":
         files = args.data or sorted((root/"data").glob("*.h5"))
@@ -236,6 +247,7 @@ def menu(args):
         "3": ("monitor", "只读显示七轴外力矩"),
         "4": ("preview", "离线预览十个动作（不连接 CAN）"),
         "5": ("coverage", "查看已保存数据的七轴角度范围和单段最大跨度"),
+        "t": ("twin", "只读数字孪生（真机与 NEXT 仿真对比）"),
     }
     while True:
         print("\nNEXT · 右从臂 · MIT · 不使能、不控制机械臂")
@@ -257,16 +269,18 @@ def menu(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["menu","check","record","train","monitor","preview","coverage"], nargs="?", default="menu")
+    parser.add_argument("action", choices=["menu","check","record","train","monitor","preview","coverage","twin"], nargs="?", default="menu")
     # Accept existing MIT launch commands without advertising a mode selector.
     parser.add_argument("--mode", choices=[MODE], help=argparse.SUPPRESS)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2]/"runs/nero_next")
-    parser.add_argument("--data", type=Path, nargs="+", help="指定训练 H5 文件，默认使用全部 MIT 记录")
+    parser.add_argument("--data", type=Path, nargs="+", help="训练或统计用 H5，twin 指定单份 H5 即离线回放")
+    parser.add_argument("--sign", type=int, choices=(-1, 1), default=-1,
+                        help="twin 注入力矩 = 此符号 × NEXT 电机力矩残差")
     parser.add_argument("--run", type=Path, help="指定推理模型目录")
     parser.add_argument("--device", choices=["auto","cpu","cuda"], default="auto")
     parser.add_argument("--epochs", type=int, default=20)
     parser.add_argument("--seconds", type=float, help="限制监听时长")
-    parser.add_argument("--text", action="store_true", help="只显示终端动作提示")
+    parser.add_argument("--text", action="store_true", help="只显示终端信息，twin 离线回放时全速计算")
     args = parser.parse_args()
     if args.action == "menu":
         menu(args)

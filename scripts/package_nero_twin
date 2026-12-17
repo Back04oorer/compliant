@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Build a separate read-only observer for another NERO workstation.
+set -euo pipefail
+cd "$(dirname "$(realpath "$0")")/.."
+out=outputs/next_twin
+mkdir -p "$out"
+stage=$(mktemp -d "$out/build.XXXXXXXX")
+pkg="$stage/nero-next-twin"
+mkdir "$pkg"
+cp --parents scripts/next_nero/*.py \
+  dual_arm_teleop/scripts/{can_by_serial,student_feedback}.py \
+  sim/piper_fast_grasp/{__init__.py,model.py,d435_right_20261214.xml} \
+  sim/assets/agx_arm_description/{LICENSE,nero_with_gripper.urdf} \
+  sim/assets/agx_arm_description/agx_arm_urdf/{nero,agx_gripper}/meshes/*.stl \
+  sim/assets/cube_40mm_R3/cube_40mm_R3_pose_m.obj "$pkg"
+git ls-files -z scripts/next_nero/vendor | xargs -0 cp --parents -t "$pkg"
+cp docs/NERO_NEXT_TWIN.md "$pkg/README.md"
+cat > "$pkg/run" <<'RUN'
+#!/usr/bin/env bash
+set -eo pipefail
+base="$(dirname "$(realpath "$0")")"
+repo="${NERO_REPO:-$HOME/Brian/compliant}"
+unset PYTHONPATH PYTHONHOME VIRTUAL_ENV LD_LIBRARY_PATH
+source "$repo/dual_arm_teleop/config/local.env"
+source "$repo/.foundationpose/tools/preview_env.sh"
+export OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1
+export PYTHONPATH="$base:$base/scripts:$base/scripts/next_nero/vendor:$base/dual_arm_teleop/scripts"
+exec "$repo/.foundationpose/preview-env/bin/python" -P -B -u -m next_nero.cli twin --root "$repo/runs/nero_next" "$@"
+RUN
+chmod +x "$pkg/run"
+tar czf "$stage/nero-next-twin.tar.gz" -C "$stage" nero-next-twin
+echo "$stage/nero-next-twin.tar.gz"

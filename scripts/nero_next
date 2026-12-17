@@ -8,6 +8,6 @@ export OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1
 export PYTHONPATH="$PWD/scripts:$PWD/scripts/next_nero/vendor:$PWD/dual_arm_teleop/scripts"
 py=.foundationpose/preview-env/bin/python
 if [[ "${1:-}" == test ]]; then
-    exec "$py" -B -m unittest discover -s tests -p test_nero_next.py -v
+    exec "$py" -B -m unittest discover -s tests -p 'test_nero_next*.py' -v
 fi
 exec "$py" -B -u -m next_nero.cli "$@"

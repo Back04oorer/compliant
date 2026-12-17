@@ -1,0 +1,98 @@
+--- a/tui
++++ b/tui
+@@ -115,12 +115,22 @@
+   echo '  5. 录制（夹爪原始数据 / NEXT 动作示范）'
+   echo '  6. NEXT 右从臂外力矩估计（检查、训练、推理）'
+   echo '  7. TopCam 相机标定（RGB 内参 / 右臂笔尖手眼标定 · A4）'
+-  echo '  8. TopCam 蒸馏 Student · 右臂抓取（100 Hz MIT + FoundationPose 跟踪预测）'
++  echo '  8. TopCam 蒸馏 Student · 右臂抓取（100 Hz MIT + FoundationPose） / V7 柔顺仿真'
+   echo '  q. 退出'
+ }
+ 
+ topcam_menu() {
+   echo
++  if [[ "${1:-}" == v7 ]]; then
++    echo 'TopCam V7 · 手腕 XYZ 柔顺 PPO · 20 × 30 cm · 仅仿真与只读'
++    echo '  D. MuJoCo 交互抓取（0–20 N，起推和持续时间各 0–2 s）'
++    echo '  F. 录像 · 六档推力，各推 2 s     T. 录像 · 不同持续时间     A. 录像 · 不同起推时刻'
++    echo '  1. 离线核对模型、标定与首步     4. 离线抓取自检（不接相机或机械臂）'
++    echo '  2. 只读相机预览与首步推理（需已有反馈）     R. 离线回放历史抓取反馈'
++    echo '  3. 真机控制未开放，估力反馈时序尚未校准'
++    echo '  C 居中版 / S 原版 / W 宽区版 / b 返回主菜单'
++    return 0
++  fi
+   echo 'TopCam 蒸馏 Student · 100 Hz MIT 重力补偿 · 30 Hz FoundationPose'
+   case "${1:-centered}" in
+     centered) echo '  当前 20 × 30 cm 相机居中版 · 抬升反馈，近基座边缘可能出画' ;;
+@@ -128,6 +138,7 @@
+     student) echo '  当前 5 × 9 cm' ;;
+   esac
+   echo '  c 居中 20 × 30 cm（默认） / s 原版 5 × 9 cm / w 实验版 30 × 30 cm'
++  echo '  V. V7 柔顺 PPO · 交互仿真、只读预览与回放'
+   if [[ -n "$follower_pid" ]]; then
+     echo "  本窗口右从臂 $follower_profile PID $follower_pid，真机部署仅支持标准档，请先停止右主臂。"
+   else
+@@ -140,6 +151,33 @@
+   echo '  b. 返回主菜单'
+ }
+ 
++topcam_v7() {
++  local root=../outputs/topcam_v7_duration_07 mode status=0
++  local manifest=7bf1a998c2660700d37aa44974551d74c6ea371938d32faf33d7ed0590ea8eea
++  case "$1" in
++    1) mode=check ;;
++    2) mode=preview ;;
++    3) echo 'V7 仅供仿真与只读预览，未向机械臂发指令。'; return 0 ;;
++    4) mode=offline ;;
++    d|D) mode=demo ;;
++    r|R) mode=logs ;;
++    t|T) mode=duration ;;
++    f|F) mode=forces ;;
++    a|A) mode=onsets ;;
++    *) echo '请选择 V7 菜单中的选项。'; return 0 ;;
++  esac
++  if [[ ! -x "$root/launch" ]] || ! (cd "$root" &&
++        echo "$manifest  v7.sha256" | sha256sum --quiet -c - &&
++        sha256sum --quiet -c v7.sha256); then
++    echo 'V7 安装缺失或校验未通过，未启动任何策略。' >&2
++    return 0
++  fi
++  foreground "$root/launch" "$mode" || status=$?
++  if (( status != 0 && status != 130 )); then
++    echo "V7 操作未完成（$status），请检查上方提示。" >&2
++  fi
++}
++
+ topcam_session() {
+   local choice mode status policy=centered candidate="$topcam_centered_dir"
+   while true; do
+@@ -147,9 +185,18 @@
+     topcam_menu "$policy"
+     read -rp 'TopCam > ' choice || exit 0
+     case "$choice" in
++      v|V) policy=v7; candidate=; continue ;;
+       c|C) policy=centered; candidate="$topcam_centered_dir"; continue ;;
+       s|S) policy=student; candidate="$topcam_dir"; continue ;;
+       w|W) policy=wide; candidate="$topcam_wide_dir"; continue ;;
++      b|B) return 0 ;;
++      q|Q) exit 0 ;;
++    esac
++    if [[ "$policy" == v7 ]]; then
++      topcam_v7 "$choice"
++      continue
++    fi
++    case "$choice" in
+       1) mode=check ;;
+       2) mode=preview ;;
+       3)
+@@ -159,9 +206,7 @@
+         fi
+         mode=deploy ;;
+       4) mode=offline ;;
+-      b|B) return 0 ;;
+-      q|Q) exit 0 ;;
+-      *) echo '请输入 1 至 4、c、s、w 或 b。'; continue ;;
++      *) echo '请输入 1 至 4、c、s、w、v 或 b。'; continue ;;
+     esac
+     if [[ ! -x "$candidate/scripts/student_right" || ! -f "$candidate/topcam.sha256" ]]; then
+       echo "未找到完整的 TopCam 部署目录 $candidate" >&2

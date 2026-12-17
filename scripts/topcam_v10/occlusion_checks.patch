@@ -1,0 +1,167 @@
+--- a/tests/check_topcam_timing_vision.py
++++ b/tests/check_topcam_timing_vision.py
+@@ -51,6 +51,32 @@
+             self.assertEqual(self.frame.occluded,held)
+             self.assertIsNone(self.frame.pose)
+ 
++    def test_hidden_descent_and_lift_then_visible(self):
++        import torch
++        tracker = SimpleNamespace(est=SimpleNamespace(pose_last=torch.eye(4)), bounds=None,
++                                  estimate_pose=lambda *args: self.T)
++        feedback = SimpleNamespace(at=lambda _: (self.tip,.040))
++        self.depth[210:270,290:350] = .29
++        self.tip[:] = self.pose[:3]
++        frame = right.TrackedFrame(1,1.,None,self.depth)
++        with self.assertRaises(ValueError):
++            right.track_frame(tracker,frame,self.K,self.base,self.pose,self.tip+[0,0,.10],feedback)
++        anchor = frame.occlusion_tip
++        np.testing.assert_allclose(anchor,self.tip)
++        self.tip[2] += .21
++        self.T[2,3] -= .21
++        frame = right.TrackedFrame(2,2.,None,self.depth)
++        with self.assertRaises(ValueError):
++            right.track_frame(tracker,frame,self.K,self.base,self.pose,anchor,feedback)
++        self.assertTrue(frame.occluded)
++        self.assertIsNone(frame.pose)
++        self.assertIsNone(frame.occlusion_tip)
++        self.depth[210:270,290:350] = .37
++        frame = right.TrackedFrame(3,3.,None,self.depth)
++        pose,_ = right.track_frame(tracker,frame,self.K,self.base,self.pose,anchor,feedback)
++        np.testing.assert_allclose(pose[:3],self.tip,atol=1e-6)
++        self.assertFalse(frame.occluded)
++
+     def test_whole_camera_covered(self):
+         self.depth.fill(.2)
+         with self.assertRaises(ValueError):
+@@ -153,21 +179,65 @@
+         self.tick()
+         self.assertEqual(self.calls[-1][1]["pose"],visible.tolist())
+ 
+-    def test_deadline_not_reset_by_hidden_frames(self):
+-        for _ in range(15):
++    def test_occlusion_for_entire_trial(self):
++        self.ctrl.max_steps = 900
++        self.ctrl.yielding = False
++        for i in range(901):
++            self.now = 1.+.01*(i+1)
++            self.state.stamp = self.now
++            self.run_j.tick(self.state,None,1.+.01*(1+3*(i//3)),
++                            depth_source="occluded")
++        self.assertEqual(self.run_j.steps,900)
++        self.assertEqual(self.run_j.mode,"done")
++        self.assertIn("unverified",self.run_j.status)
++        self.assertFalse(any(op=="observe" for op,_ in self.calls))
++        self.assertTrue(all(cmd["pose_time"]==1. and cmd["pose_held"]
++                            for op,cmd in self.calls if op=="target"))
++
++    def test_occluded_during_lift_then_score_new_measurements(self):
++        lifted = self.pose.copy()
++        lifted[2] += .21
++        self.tick(lifted,"center")
++        measured_at = self.now
++        for _ in range(90):
+             self.tick()
++        self.assertEqual(self.run_j.steps,91)
++        self.assertFalse(self.run_j.still_samples)
++        self.assertEqual(self.calls[-1][1]["pose_time"],measured_at)
++        for _ in range(31):
++            self.tick(lifted,"center")
++        self.assertEqual(self.run_j.mode,"run")
++        self.tick(lifted,"center")
++        self.assertEqual(self.run_j.mode,"done")
++        self.assertIn("Measured",self.run_j.status)
++
++    def test_stalled_frame_is_not_continuous_occlusion(self):
+         self.tick()
+-        self.assertEqual(self.run_j.steps,15)
+-        self.tick(self.pose,"center")
+-        self.assertEqual(self.run_j.steps,16)
++        stamp = self.now
++        for elapsed in (.10,.199,.201,.35,.45):
++            self.now = stamp+elapsed
++            self.state.stamp = self.now
++            self.run_j.tick(self.state,None,stamp,depth_source="occluded")
++        self.assertEqual(self.run_j.last,stamp+.199)
++        self.now = stamp+.51
++        self.state.stamp = self.now
++        with self.assertRaisesRegex(ValueError,"300 ms"):
++            self.run_j.tick(self.state,None,stamp,depth_source="occluded")
+ 
+     def test_wait_does_not_extend_watchdog(self):
+-        for _ in range(4):
++        for _ in range(9):
+             self.tick(source="rejected")
+-        with self.assertRaisesRegex(ValueError,"150 ms"):
++        with self.assertRaisesRegex(ValueError,"300 ms"):
+             self.tick(source="rejected")
+         self.assertEqual(self.run_j.steps,0)
+ 
++    def test_wait_resumes_with_fresh_data(self):
++        for _ in range(7):
++            self.tick(source="rejected")
++        self.tick(self.pose,"center")
++        self.assertEqual(self.run_j.steps,1)
++        self.assertEqual(self.calls[-1][1]["image_time"],self.now)
++
+     def test_pose_age_boundary(self):
+         for age in (.1505, .180, .200):
+             self.run_j.check_age(self.state, self.now-age)
+@@ -179,13 +249,16 @@
+         with self.assertRaisesRegex(ValueError,"0–150 ms"):
+             self.tick(self.pose, "center", age=.180, can_age=.151)
+ 
+-    def test_control_cycle_and_lift_gap_still_150ms(self):
++    def test_command_gap_300ms_but_lift_gap_still_150ms(self):
+         above = self.pose.copy()
+         above[2] += .21
+         for stamp in (1.,1.1,1.26):
+             self.run_j.sustained(above, stamp)
+         self.assertEqual(len(self.run_j.still_samples),1)
+-        self.now += .13
++        self.now += .267
++        self.tick(self.pose,"center")
++        self.assertEqual(self.run_j.steps,1)
++        self.now += .268
+         with self.assertRaisesRegex(ValueError,"策略周期"):
+             self.tick(self.pose, "center", age=.180)
+ 
+@@ -214,7 +287,7 @@
+         self.tick(lifted,"center")
+         self.tick()
+         self.assertFalse(self.run_j.still_samples)
+-        self.assertEqual(self.run_j.steps,1)
++        self.assertEqual(self.run_j.steps,2)
+         self.assertNotIn("Measured",self.run_j.status)
+ 
+     def test_start_requires_visible_pose(self):
+--- a/verify.py
++++ b/verify.py
+@@ -41,6 +41,19 @@
+ 
+     start = dict(op="start", phase="step", profile="mit_sysid_121443_v5", control_hz=100)
+     target = dict(op="target", target=q+[.076], image_time=1., action_id=1, compliance={"yielding":False})
++    # Test the second deadline at the ROS bridge, without publishing.
++    with patch.object(bridge, "time", SimpleNamespace(monotonic=lambda: 10.)):
++        sample = Snapshot(q, [0.]*7, 10., 9.996)
++        policy = bridge.PolicyJS(lambda: sample, fake_send, None, lambda *a, **kw: 10.)
++        policy.active = policy.timed = policy.mit = True
++        policy.mode, policy.jaw_step = "direct_mit", .0016
++        policy.last_command = (target["target"], 9.699)
++        denied(lambda: policy.target(target))
++        assert not sent
++        policy.last_command = (target["target"], 9.700)
++        policy.target(dict(target, image_time=9.95))
++        assert sent == ["direct_mit"]
++        sent.clear()
+     pause = dict(op="hold", reason="paused", keep_target=True)
+     requests = [start, target, pause, dict(start, phase="run"), dict(target, action_id=2), pause,
+                 dict(op="observe", status="Measured lift >=200 mm for 1 s")]
+@@ -171,7 +184,7 @@
+         trial = st.StudentTrial(ctrl, area, rpc)
+         trial.start("run", state, pose, clock.now)
+         tick()
+-        clock.now += .06
++        clock.now += .25
+         denied(lambda: ctrl.require_fresh(state))
+         ctrl.sensor.force.fill_(2.)
+         ctrl.sensor.valid = True

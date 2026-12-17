@@ -47,6 +47,9 @@ class TopCamTracker(BoxTracker):
         self.depth_support = depth_support
         logging.disable(logging.INFO)
 
+    def verify_track(self, transform, rgb, depth):
+        self.depth_support(transform, depth, self.K)
+
     def estimate(self, initial=False, *, displacement=None):
         rgb, depth = self.render_rgbd()
         start = perf_counter()
@@ -60,7 +63,7 @@ class TopCamTracker(BoxTracker):
             self.search.verify(T, mask, depth)
         else:
             T = self.estimator.track_one(rgb=rgb, depth=depth, K=self.K, iteration=1)
-            self.depth_support(T, depth, self.K)
+            self.verify_track(T, rgb, depth)
         if self.estimator.pose_last is None:
             raise ValueError('No FoundationPose registration')
         prev = self.previous
@@ -126,7 +129,8 @@ def tracking_summary(rows):
                 median_measured_s=float(np.median([row['measured_s'] for row in good])) if good else None)
 
 
-def evaluate(directory, checkpoint, count, *, predict=False, residual=False, split='test', delayed=False):
+def evaluate(directory, checkpoint, count, *, predict=False, residual=False, split='test', delayed=False,
+             jaw_ms=78):
     from .mit_student import MitStudent, load
     from .mit_trial_eval import trial_episode
     from .timed_eval import timings
@@ -138,11 +142,12 @@ def evaluate(directory, checkpoint, count, *, predict=False, residual=False, spl
     directory.mkdir(parents=True, exist_ok=True)
     env = plant()
     if delayed:
-        env.delayed_gripper()
+        env.delayed_gripper(tau_ms=jaw_ms)
     env.reset(seed=0)
     ctrl = MitStudent(load(checkpoint), env)
     report = dict(checkpoint=digest(checkpoint), scene=digest(env.scene), mujoco=mujoco.__version__,
                   predict=predict, residual=residual, split=split, delayed=delayed,
+                  jaw_ms=jaw_ms if delayed else None,
                   center_m=env.layout_center.tolist(), span_m=(2*env.layout_half_span).tolist(), rows=[])
     with mujoco.Renderer(env.model, height=480, width=640) as renderer:
         tracker = TopCamTracker(env, renderer, directory)
@@ -197,11 +202,15 @@ if __name__ == '__main__':
     area.add_argument('--wide', action='store_true', help='Capture a 30 cm square (evaluation reads the checkpoint)')
     area.add_argument('--centered', action='store_true', help='Capture the centered 20 x 30 cm area')
     parser.add_argument('--delayed', action='store_true', help='Test the estimated 78 ms gripper response + 20 ms delay')
+    parser.add_argument('--jaw-ms', type=int, choices=(78,110,140), default=78,
+                        help='Jaw time constant for the delayed model, keeping 2 ticks of FIFO')
     args = parser.parse_args()
     if args.evaluate:
+        if args.jaw_ms != 78 and not args.delayed:
+            parser.error('--jaw-ms requires --delayed')
         if args.residual and not args.predict:
             parser.error('--residual needs --predict')
         evaluate(args.directory, args.evaluate, args.count, predict=args.predict,
-                 residual=args.residual, split=args.split, delayed=args.delayed)
+                 residual=args.residual, split=args.split, delayed=args.delayed, jaw_ms=args.jaw_ms)
     else:
         capture(args.directory, wide=args.wide, centered=args.centered)

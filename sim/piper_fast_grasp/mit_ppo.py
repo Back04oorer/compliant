@@ -196,8 +196,9 @@ def episode(job, stress=False):
     noise = rng.standard_normal((horizon, 5), dtype=np.float32)*sigma
     actor = Gaussian(weights, noise)
     e = stress_env if stress else env
-    time_scale = DEFAULT_HZ/e.control_hz
     e.reset(seed=seed, options={'layout_scale': spread})
+    time_scale = DEFAULT_HZ*e.period
+    actor.lift_feedback = getattr(e, "lift_feedback", None)
     ctrl = MitStudent(actor, e)
     data = []
     before = potential(e)
@@ -218,7 +219,7 @@ def episode(job, stress=False):
             failed = True
             r = -2.
         else:
-            e.target = mit_waypoint(desired, e.target, state, e.period, fast_close=e.wide)
+            e.target = mit_waypoint(desired, e.target, state, min(ctrl.period, e.period), fast_close=e.wide)
             if validation:
                 state.qd = e.data.qvel[e.dofs]
                 try:
@@ -291,16 +292,17 @@ def update(batch, actor, critic, sigma, optimizer, value_optimizer, epochs, gamm
     x, a, mu, r = (np.concatenate(b).astype(np.float32) for b in (obs, actions, means, rewards))
     ends = np.zeros(len(r), dtype=bool)
     ends[np.cumsum(list(map(len, rewards)))-1] = True
-    x, a, mu, std = map(torch.from_numpy, (x, a, mu, sigma))
+    device = next(actor.parameters()).device
+    x, a, mu, std = (torch.as_tensor(z, device=device) for z in (x, a, mu, sigma))
     with torch.no_grad():
         v = critic(x).squeeze(-1)
-        adv = torch.from_numpy(advantages(r, v.numpy(), ends, gamma, gae_lambda))
+        adv = torch.as_tensor(advantages(r, v.cpu().numpy(), ends, gamma, gae_lambda), device=device)
         returns = adv + v
         adv = (adv-adv.mean())/(adv.std()+1e-8)
         old = ((a-mu)/std).square().sum(-1)
     kl = 0.
     for _ in range(epochs):
-        for idx in torch.randperm(len(x)).split(384):
+        for idx in torch.randperm(len(x), device=device).split(384 if device.type == 'cpu' else 2048):
             if kl < .024:
                 pred = actor(x[idx])
                 ratio = ((old[idx]-((a[idx]-pred)/std).square().sum(-1))*.5).exp()

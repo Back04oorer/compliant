@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# 5090 offline only. No hardware backends.
+set -euo pipefail
+cd "$(dirname "$(realpath "$0")")/.."
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+runner=(.venv-lift/bin/python)
+for arg in "$@"; do
+    case "$arg" in
+        --fp) runner=(.foundationpose/run .foundationpose/preview-env/bin/python) ;;
+        --video*) export MUJOCO_GL=egl ;;
+    esac
+done
+if (( $# == 0 )); then set -- --view --count 0; fi
+exec "${runner[@]}" -m sim.piper_fast_grasp.produce_speed "$@"

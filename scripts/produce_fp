@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -eo pipefail
+cd "$(dirname "$(realpath "$0")")/.."
+project="$HOME/Brian/compliant"
+fp="$project/.foundationpose"
+source "$fp/tools/preview_env.sh"
+export PYTHONPATH="$project/outputs/topcam_fp_timing_10_warm_100hz/runtime:$PYTHONPATH"
+export CUDA_HOME="$(realpath "$CUDA_HOME")"
+export TORCH_EXTENSIONS_DIR="$PWD/outputs/produce_fp/extensions"
+export MUJOCO_GL=egl OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+exec "$(realpath "$fp/preview-env")/bin/python" -m sim.piper_fast_grasp.produce_visual_loop "$@"

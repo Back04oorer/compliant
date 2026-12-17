@@ -1,22 +1,62 @@
 #!/usr/bin/env bash
 set -eo pipefail
-cd "$(dirname "$(realpath "$0")")/dual_arm_teleop"
+repo=$(dirname "$(realpath "$0")")
+host=()
+release="$repo/../nero-5090/current"
+if [[ -L "$release" || -d "$release" ]]; then
+  release=$(realpath -e "$release")
+  host=("$repo/scripts/host5090/run" "$release")
+  cd "$release/source/compliant/dual_arm_teleop"
+else
+  cd "$repo/dual_arm_teleop"
+fi
 
 follower_pid=
 follower_log=
+follower_profile=
 topcam_dir=../outputs/topcam_fp_student_20261214_100hz
 topcam_centered_dir=../outputs/topcam_fp_center_20x30_02_100hz
 topcam_wide_dir=../outputs/topcam_fp_wide_20261214_100hz
 log_view_pid=
+accuracy_pid=
+cal_pid=
+cal_fifo=
+accuracy_log=
+start_accuracy() {
+  local root="$PWD/../runs/nero_next/mit/return_tests" folder
+  mkdir -p "$root" || return 1
+  folder=$(mktemp -d "$root/$(date +%Y%m%d_%H%M%S)_XXXXXX") || return 1
+  : >"$folder/events.log" || return 1
+  printf '%s\n%s\n' "$follower_profile" "$follower_log" >"$folder/controller.txt"
+  accuracy_log="$folder/events.log"
+  setsid "${host[@]}" ../scripts/nero_next return_accuracy --watch "$follower_pid" --folder "$folder" </dev/null >"$accuracy_log" 2>&1 &
+  accuracy_pid=$!
+}
 stop_follower() {
   [[ -n "$follower_pid" ]] || return 0
   # An immediate exit can arrive before setsid has created the group.
   kill -TERM -- "-$follower_pid" 2>/dev/null || kill -TERM "$follower_pid" 2>/dev/null || true
   wait "$follower_pid" 2>/dev/null || true
+  if [[ -n "$accuracy_pid" ]]; then
+    # The passive reader also watches the follower via procfs.
+    wait "$accuracy_pid" 2>/dev/null || true
+    accuracy_pid=
+    accuracy_log=
+  fi
+  if [[ -n "$cal_fifo" ]]; then
+    [[ ! -p "$cal_fifo" ]] || unlink "$cal_fifo"
+    cal_fifo=
+  fi
   follower_pid=
+  follower_profile=
   unset BRIAN_TUI_FOLLOWER_PID
 }
 close_log_view() {
+  if [[ -n "$cal_pid" ]]; then
+    kill -TERM "$cal_pid" 2>/dev/null || true
+    wait "$cal_pid" 2>/dev/null || true
+    cal_pid=
+  fi
   if [[ -n "$log_view_pid" ]]; then
     # Only this read-only tail child. A TERM during fork/exec can be lost
     # and leave wait blocked until the independently running driver exits.
@@ -42,7 +82,24 @@ check_follower() {
 show_follower() {
   check_follower
   local lines=20 stop_requested=0 key read_status
-  local driver="$topcam_dir/dual_arm_teleop/teleop"
+  local driver="$topcam_dir/dual_arm_teleop/teleop" role=follower profile=标准档
+  if [[ -n "${1:-}" ]]; then
+    if [[ -n "$follower_pid" ]]; then
+      echo "右从臂正在运行（$follower_profile），不在线换档。选 3 查看日志。"
+      return 1
+    fi
+    driver=./teleop
+    role="follower-$1"
+    case "$1" in
+      soft) profile='柔顺试验档 KP 85%' ;;
+      half) profile='柔顺试验档 KP 50%' ;;
+      35) profile='柔顺试验档 KP 35%' ;;
+      v31) profile='V3.1 GRU 静差补偿 · KP 35%～100%' ;;
+      v30) profile='V3.0 GRU 变力回位 · KP 35%～100%' ;;
+      v21) profile='V2.1 自适应回位 · KP 35%～100%' ;;
+      *) return 2 ;;
+    esac
+  fi
   if [[ -z "$follower_pid" ]]; then
     if [[ ! -x "$driver" ]] || ! (cd "$topcam_dir" && sha256sum --quiet -c topcam.sha256); then
       echo '新版右从臂驱动缺失或部署校验失败，未启动从臂。' >&2
@@ -51,22 +108,32 @@ show_follower() {
     local log_dir="${XDG_STATE_HOME:-$HOME/.local/state}/brian"
     mkdir -p "$log_dir" || return 1
     follower_log=$(mktemp "$log_dir/right-follower-XXXXXX.log") || return 1
-    setsid env PYTHONUNBUFFERED=1 "$driver" right follower --require-up </dev/null >"$follower_log" 2>&1 &
+    follower_profile=$profile
+    if [[ "$role" == follower-v31 ]]; then
+      cal_fifo="$follower_log.cal"
+      mkfifo -m 600 "$cal_fifo" || { cal_fifo=; return 1; }
+    fi
+    setsid env BRIAN_CAL_FIFO="$cal_fifo" PYTHONUNBUFFERED=1 "${host[@]}" "$driver" right "$role" --require-up </dev/null >"$follower_log" 2>&1 &
     follower_pid=$!
     export BRIAN_TUI_FOLLOWER_PID="$follower_pid"
+    if [[ "$role" == follower-v21 || "$role" == follower-v30 || "$role" == follower-v31 ]]; then
+      start_accuracy || echo '自动回位测量未能启动，请检查记录目录。' >&2
+    fi
     lines=+1
   fi
-  echo "right follower 实时日志 $follower_log"
-  echo "按 b 返回主菜单并保持 follower 运行，按 Ctrl+C 停止 follower。"
+  echo "right follower 实时日志 · $follower_profile · $follower_log"
+  echo "按 b 返回遥操作菜单并保持右从臂运行，按 Ctrl+C 停止 follower。"
   trap 'stop_requested=1' INT
-  tail -n "$lines" --follow --sleep-interval=.1 --pid="$follower_pid" "$follower_log" &
+  local -a logs=("$follower_log")
+  if [[ -n "$accuracy_log" ]]; then logs+=("$accuracy_log"); fi
+  tail -q -n "$lines" --follow --sleep-interval=.1 --pid="$follower_pid" "${logs[@]}" &
   log_view_pid=$!
   while kill -0 "$log_view_pid" 2>/dev/null && (( ! stop_requested )); do
     if IFS= read -rsn1 -t .2 key; then
       if [[ "$key" == [bB] ]]; then
         close_log_view
         trap - INT
-        echo "已返回主菜单，right follower 继续运行。"
+        echo "已返回遥操作菜单，右从臂继续运行。"
         return 0
       fi
     else
@@ -90,32 +157,121 @@ main_menu() {
   printf '\nBrian\n'
   echo '  1. 激活 CAN 口'
   if [[ -n "$follower_pid" ]]; then
-    echo "  2. 查看右从臂日志（PID $follower_pid，退出本窗口将停止从臂）"
+    echo "  2. 遥操作（右从臂 $follower_profile PID $follower_pid，退出本窗口将停止从臂）"
   else
-    echo '  2. 启动右从臂并使能 / 查看日志（遥操作和抓取共用，先确认空载）'
+    echo '  2. 遥操作（右从臂 / 右主臂 / 力反馈）'
   fi
-  echo '  3. 遥操作'
-  echo '  4. FoundationPose 相机预览'
-  echo '  5. 录制（夹爪原始数据 / NEXT 动作示范）'
-  echo '  6. NEXT 右从臂外力矩估计（检查、训练、推理）'
-  echo '  7. TopCam 相机标定（RGB 内参 / 右臂笔尖手眼标定 · A4）'
-  echo '  8. TopCam 蒸馏 Student · 右臂抓取（100 Hz MIT + FoundationPose 跟踪预测）'
+  echo '  3. FoundationPose 相机预览'
+  echo '  4. 录制（夹爪原始数据 / NEXT 动作示范）'
+  echo '  5. NEXT 右从臂外力矩估计（检查、训练、推理）'
+  echo '  6. TopCam 相机标定（RGB 内参 / 右臂笔尖手眼标定 · A4）'
+  echo '  7. TopCam 蒸馏 Student · 右臂抓取（100 Hz MIT + FoundationPose） / V7 柔顺仿真 / P、J 真机实验'
+  echo '  8. 三水果连续抓扔仿真 / D435 只读预览 / r24 右从臂连续低弧线 / PPO 自选腕姿'
   echo '  q. 退出'
+}
+
+produce_menu() {
+  echo
+  echo '香蕉 / 胡萝卜 / 柠檬 · 仅 4 会驱动机械臂'
+  echo '  1. MuJoCo 连续抓扔 · 自动补料 · 七轴与夹爪 PPO 100 Hz'
+  echo '  2. D435 只读预览 · 显示追踪 ID 和 2D 原因 · 遮挡追踪 · 不运行 PPO'
+  echo '  3. 六件离线自检 · 无窗口 · 不开相机'
+  echo '  4. 真机连续低弧线 r24 · 200 Hz · PPO 高位回收 · +Y 中段扩区 · 反馈延迟补偿 · PPO 下探 · 闭爪反馈 · 减少关节折返 · 异步视觉 · 遮挡追踪 · 香蕉 FP 2D TABLE 可抓 · 原接料盘方向（−Y） · PPO 自选腕姿 · 闭爪试提 · PPO 自主重抓 · 原 30×30 cm 加 12×5 cm 中段，水平半径 ≤55 cm · M 回位 / RUN 自动抓抛 / 空区等待来料 / 仅限隔离供料'
+  echo '  b. 返回主菜单'
+}
+
+produce_session() {
+  local choice status root
+  local speed=../../produce-speed-real-20261217-r24-PyEyB5-vis-xwv7qyd5
+  local speed_pin=bceeffeb5bfbdde75ddf4899f7cae803310a31441982338dfbe275923477752a
+  local -a args
+  while true; do
+    check_follower
+    produce_menu
+    root=../../produce-fp-20261216
+    read -rp '抓扔 > ' choice || exit 0
+    case "$choice" in
+      1) args=(--view --count 0) ;;
+      2) root=../../produce-fp-20261217-depth-vis-d87596zu; args=(--camera) ;;
+      3) args=(--count 6) ;;
+      4)
+        if systemctl --user is-active --quiet nero-speed-shadow.service; then
+          echo '请先在 Speed PPO 预演窗口按 Q 释放相机。'
+          continue
+        fi
+        if [[ -n "$follower_pid" && "$follower_profile" != 标准档 ]]; then
+          echo '需要标准档右从臂。'
+          continue
+        fi
+        echo 'r24 目标 200 Hz，PPO 抛后高位回收，真机连续低弧线（−Y），先自动运行离线自检。关闭相机预览，现场确认抱闸、急停和隔离区，禁止同时遥操作。'
+        echo '回收会经过工作区上方，仍可能离手后碰爪或触发速度估计停机，可能飞过原接料盘。请先布置接料围挡，清空挥臂、飞行和落地区域。真机力矩与温升尚未验证。'
+        echo '目标中心须在青框内（原区加 +Y 中段，基座 X −48 至 −36 cm，Y +13.5 至 +18.5 cm，水平半径 ≤55 cm），画面裁切会暂停。先试中间。'
+        echo '首次 M 会移动右臂。清场后输入 RUN 即启动自动抓抛，READY 后立即动作，无需按键。闭爪试提后由 PPO 判断是否重抓。'
+        echo 'PARTIAL 和 OCCLUDED 不提供抓取位姿。同 ID 也要重新确认 3 帧稳定位姿（FP 3D 或香蕉 FP 2D TABLE）。空区等待来料，来料后自动续抓。'
+        echo '仅限隔离区外投料或滑槽供料。即使空区也禁止伸手或进入工作区。P 暂停后需退出重新 RUN。'
+        echo 'P 本件后暂停，S 请求保持并退出，Q 退出。软件按键不能替代硬件急停。'
+        status=0
+        BRIAN_SPEED_PIN="$speed_pin" foreground "$speed/scripts/student_right" deploy || status=$?
+        if (( status != 0 && status != 1 && status != 130 )); then
+          echo "r24 子进程退出码 $status" >&2
+        fi
+        continue ;;
+      b|B) return 0 ;;
+      q|Q) exit 0 ;;
+      *) echo '请输入 1 至 4 或 b。'; continue ;;
+    esac
+    if [[ ! -x "$root/scripts/produce_fp" ]] || ! (cd "$root" &&
+        sha256sum --quiet -c config/candidates/legion-produce-fp-20261216.sha256); then
+      echo '三水果实验包缺失或校验失败，请检查当前入口。' >&2
+      continue
+    fi
+    if [[ "$choice" != 3 ]]; then
+      echo '正在加载 FoundationPose，在图像窗口按 q 或 Esc 返回。'
+    else
+      echo '正在运行六件离线自检…'
+    fi
+    status=0
+    foreground "$root/scripts/produce_fp" "${args[@]}" || status=$?
+    case "$status" in
+      0|130) ;;
+      *) echo "三水果任务未完成（$status），请检查上方提示。" >&2 ;;
+    esac
+  done
 }
 
 topcam_menu() {
   echo
+  if [[ "${1:-}" == v7 ]]; then
+    echo 'TopCam V7 · 手腕 XYZ 柔顺 PPO · 20 × 30 cm · 仅仿真与只读'
+    echo '  D. MuJoCo 交互抓取（0–20 N，起推和持续时间各 0–2 s）'
+    echo '  F. 录像 · 六档推力，各推 2 s     T. 录像 · 不同持续时间     A. 录像 · 不同起推时刻'
+    echo '  1. 离线核对模型、标定与首步     4. 离线抓取自检（不接相机或机械臂）'
+    echo '  2. 只读相机预览与首步推理（需已有反馈）     R. 离线回放历史抓取反馈'
+    echo '  3. V 仍为仿真版。P 切到夹持确认版，J 切到夹爪时序版（先测无推）'
+    echo '  C 居中版 / S 原版 / W 宽区版 / b 返回主菜单'
+    return 0
+  fi
   echo 'TopCam 蒸馏 Student · 100 Hz MIT 重力补偿 · 30 Hz FoundationPose'
   case "${1:-centered}" in
+    timing) echo '  当前 J · 夹爪时序版 140e5b68 · 策略观察 · FP 预加载 · 持续遮挡保持 · 指令间隔 300 ms · 视觉上限 200 ms · 20 × 30 cm 居中 · V7 + Legion XYZ 估力'
+            echo '  不额外等待夹持确认。首测用 40 mm 黑方块，请勿施加外力。'
+            echo "  窗口 R 原地放开直接回位，请确认落点和路径已清空。"
+            echo '  让位时长、偏移和疑似空夹只记录。S 是保持，非急停。'
+            echo '  K. 查看 J 的抓取结果和让位步数（Q 关闭抓取窗口后查看）' ;;
+    legion) echo '  当前 P · 实验真机 · 20 × 30 cm 居中 · V7 PPO + Legion XYZ 估力'
+            echo '  首测请勿施加外力。让位限时 0.75 s、指尖偏移限 65 mm。S 是保持，非急停。'
+            echo '  K. 查看最近抓取成功率和让位步数（Q 关闭抓取窗口后查看）' ;;
     centered) echo '  当前 20 × 30 cm 相机居中版 · 抬升反馈，近基座边缘可能出画' ;;
     wide) echo '  当前 30 × 30 cm 实验版，抬升到边缘可能出画' ;;
     student) echo '  当前 5 × 9 cm' ;;
   esac
   echo '  c 居中 20 × 30 cm（默认） / s 原版 5 × 9 cm / w 实验版 30 × 30 cm'
+  echo '  V. V7 柔顺 PPO · 交互仿真、只读预览与回放'
+  echo '  P. 柔顺真机实验 · 低位夹持确认     J. 夹爪时序版 · 无额外等待（先测无推）'
   if [[ -n "$follower_pid" ]]; then
-    echo "  本窗口右从臂 PID $follower_pid，真机部署前先停止右主臂。"
+    echo "  本窗口右从臂 $follower_profile PID $follower_pid，真机部署仅支持标准档，请先停止右主臂。"
   else
-    echo '  若未启动右从臂，请在主菜单选 2。真机部署前先停止右主臂。'
+    echo '  若未启动右从臂，请返回主菜单选 2 遥操作 → 3 右从臂。真机部署前先停止右主臂。'
   fi
   echo '  1. 只读检查（MIT 参数、驱动接口、回位路径）'
   echo '  2. 只读预览（黑块跟踪与策略推理，Q 关闭窗口）'
@@ -124,23 +280,68 @@ topcam_menu() {
   echo '  b. 返回主菜单'
 }
 
+topcam_v7() {
+  local root=../outputs/topcam_v7_duration_07 mode status=0
+  local manifest=7bf1a998c2660700d37aa44974551d74c6ea371938d32faf33d7ed0590ea8eea
+  case "$1" in
+    1) mode=check ;;
+    2) mode=preview ;;
+    3) echo 'V7 仅供仿真与只读预览，未向机械臂发指令。'; return 0 ;;
+    4) mode=offline ;;
+    d|D) mode=demo ;;
+    r|R) mode=logs ;;
+    t|T) mode=duration ;;
+    f|F) mode=forces ;;
+    a|A) mode=onsets ;;
+    *) echo '请选择 V7 菜单中的选项。'; return 0 ;;
+  esac
+  if [[ ! -x "$root/launch" ]] || ! (cd "$root" &&
+        echo "$manifest  v7.sha256" | sha256sum --quiet -c - &&
+        sha256sum --quiet -c v7.sha256); then
+    echo 'V7 安装缺失或校验未通过，未启动任何策略。' >&2
+    return 0
+  fi
+  foreground "$root/launch" "$mode" || status=$?
+  if (( status != 0 && status != 130 )); then
+    echo "V7 操作未完成（$status），请检查上方提示。" >&2
+  fi
+}
+
 topcam_session() {
   local choice mode status policy=centered candidate="$topcam_centered_dir"
+  local legion_pin=4074031925a560604ab40a5026dcf7f5279bcf1778fcce18e71b5657db6943d0
+  local timing_pin=2ad6b2a415ac6c1b9c9679a49bfb1b7e1fd444a1060d422fe3ad955e906bd19a
   while true; do
     check_follower
     topcam_menu "$policy"
     read -rp 'TopCam > ' choice || exit 0
     case "$choice" in
+      v|V) policy=v7; candidate=; continue ;;
+      p|P) policy=legion; candidate=../outputs/topcam_fp_compliant_08_100hz; continue ;;
+      j|J) policy=timing; candidate=../outputs/topcam_fp_timing_10_warm_100hz; continue ;;
       c|C) policy=centered; candidate="$topcam_centered_dir"; continue ;;
       s|S) policy=student; candidate="$topcam_dir"; continue ;;
       w|W) policy=wide; candidate="$topcam_wide_dir"; continue ;;
-      1) mode=check ;;
-      2) mode=preview ;;
-      3) mode=deploy ;;
-      4) mode=offline ;;
       b|B) return 0 ;;
       q|Q) exit 0 ;;
-      *) echo '请输入 1 至 4、c、s、w 或 b。'; continue ;;
+    esac
+    if [[ "$policy" == v7 ]]; then
+      topcam_v7 "$choice"
+      continue
+    fi
+    case "$choice" in
+      1) mode=check ;;
+      2) mode=preview ;;
+      3)
+        if [[ -n "$follower_pid" && "$follower_profile" != 标准档 ]]; then
+          echo '柔顺试验档仅供遥操作，抓取请先换回 2 → 3 标准档。'
+          continue
+        fi
+        mode=deploy ;;
+      4) mode=offline ;;
+      k|K) if [[ "$policy" != legion && "$policy" != timing ]]; then echo '从 P 或 J 查看各自的实验记录。'; continue; fi
+           mode=results ;;
+      *) echo '请输入 1 至 4、c、s、w、v、p、j 或 b。'; continue ;;
     esac
     if [[ ! -x "$candidate/scripts/student_right" || ! -f "$candidate/topcam.sha256" ]]; then
       echo "未找到完整的 TopCam 部署目录 $candidate" >&2
@@ -148,7 +349,21 @@ topcam_session() {
     fi
     # Keep the TUI-owned follower running while the foreground command exits.
     status=0
-    foreground "$candidate/scripts/student_right" topcam "$mode" "$policy" || status=$?
+    if [[ "$policy" == timing ]]; then
+      if ! (cd "$candidate" && echo "$timing_pin  topcam.sha256" | sha256sum --quiet -c - && sha256sum --quiet -c topcam.sha256); then
+        echo 'J 时序版校验未通过，未启动任何策略。' >&2
+        continue
+      fi
+      BRIAN_TIMING_PIN="$timing_pin" foreground "$candidate/scripts/student_right" topcam "$mode" "$policy" || status=$?
+    elif [[ "$policy" == legion ]]; then
+      if ! (cd "$candidate" && echo "$legion_pin  topcam.sha256" | sha256sum --quiet -c - && sha256sum --quiet -c topcam.sha256); then
+        echo 'P 实验版校验未通过，未启动任何策略。' >&2
+        continue
+      fi
+      BRIAN_LEGION_PIN="$legion_pin" foreground "$candidate/scripts/student_right" topcam "$mode" "$policy" || status=$?
+    else
+      foreground "$candidate/scripts/student_right" topcam "$mode" "$policy" || status=$?
+    fi
     if (( status != 0 && status != 130 )); then
       echo "TopCam 操作未完成（$status），请检查上方提示。" >&2
     fi
@@ -157,15 +372,88 @@ topcam_session() {
 
 teleop_menu() {
   printf '\n遥操作\n'
-  echo '  1. 启动右主臂（确认右从臂已就绪，抓取策略已退出）'
+  if [[ -n "$follower_pid" ]]; then
+    echo "  3. 查看右从臂日志（PID $follower_pid，$follower_profile，退出本窗口将停止从臂）"
+  else
+    echo '  3. 启动右从臂并使能（标准档，遥操作和抓取共用，先确认空载）'
+    echo '  4. 启动右从臂并使能（柔顺试验档，KP 85%，KD 100%，仅空载遥操作）'
+    echo '  5. 启动右从臂并使能（柔顺试验档，KP 50%，KD 约 71%，仅空载遥操作）'
+    echo '  6. 启动右从臂并使能（柔顺试验档，KP 35%，KD 约 59%，仅空载遥操作，未实测）'
+    echo '  7. 启动右从臂并使能（NEXT V2.1 自适应回位，KP 35%～100%，仅空载遥操作，未实测）'
+    echo '  9. 启动右从臂并使能（NEXT V3.0 GRU 变力回位，KP 35%～100%，仅空载，未实测）'
+    echo '  10. 启动右从臂并使能（V3.1 GRU 静差补偿，KP 35%～100%，仅空载，未实测）'
+    echo '     主臂启动后，确认无接触且主从臂静止，输入 c 回车校准。换姿态后重新校准。'
+    echo '     7、9 和 10 自动测回位 · 主臂静止 1 秒后再测，松手后保持目标不动 6 秒。'
+    echo '     仅在主臂目标稳定时回位。轻触时可能提前增硬，再推时退档有延迟。'
+  fi
+  if [[ -n "$accuracy_pid" ]] && ! kill -0 "$accuracy_pid" 2>/dev/null; then
+    echo "  回位测量已退出，请用 8 查看日志。"
+  fi
+  echo '  8. 查看最近一次 自适应回位测量（只读）'
+  echo '  1. 启动右主臂（原版力反馈）'
+  echo '  0. 启动右主臂（关闭力反馈，保留重力补偿）'
+  echo '  2. 右主臂力反馈对比（仅限 1 启动后，0 无需进入，A 原版 / B NEXT 50% / L 低档）'
+  echo '  启动主臂前确认右从臂已就绪、抓取策略已退出。换模式前先退出原主臂。'
   echo '  b. 返回主菜单'
 }
 
+# The follower writes diagnostics at 2 Hz. Show only status transitions
+# alongside the measurement events while the leader owns the terminal.
+leader_status() {
+  local line state previous=
+  while IFS= read -r line; do
+    if [[ "$line" == *"V2.1 · "*" · KP "* || "$line" == *"V3.0 · "*" · KP "* || "$line" == *"V3.1 · "*" · KP "* ]]; then
+      state=${line%%" · KP "*}
+      [[ "$state" != "$previous" ]] || continue
+      previous=$state
+      state=${state#*"V3.1 · "}
+      state=${state#*"V2.1 · "}
+      printf '%s\n' "${state#*"V3.0 · "}"
+    else
+      printf '%s\n' "$line"
+    fi
+  done
+}
+
 # Ctrl+C in a foreground tool must not take down the shared follower.
+calibration_keys() {
+  local key
+  while IFS= read -r key; do
+    case "$key" in
+      c|C)
+        /usr/bin/python3 -c 'import os,sys
+fd=os.open(sys.argv[1],os.O_WRONLY|os.O_NONBLOCK|os.O_NOFOLLOW)
+os.write(fd,b"c")
+os.close(fd)' "$cal_fifo" || echo '校准通道未就绪。' ;;
+    esac
+  done
+}
 foreground() {
   local status=0
+  local -a cmd=("${host[@]}" "$@")
+  if (( ${#host[@]} )); then
+    case "$1" in
+      record_right_gripper)
+        cmd=("${host[@]}" bash -c "$(declare -f record_right_gripper); record_right_gripper") ;;
+      ../scripts/topcam_calibration)
+        cmd=("${host[@]}" "$repo/scripts/host5090/calibration") ;;
+    esac
+  fi
   trap ':' INT
-  "$@" || status=$?
+  if [[ "$1" == ./teleop && -n "$accuracy_log" ]]; then
+    tail -q -n 2 --follow --sleep-interval=.1 --pid="$tui_pid" \
+      "$accuracy_log" "$follower_log" > >(leader_status) &
+    log_view_pid=$!
+  fi
+  if [[ "$1" == ./teleop && -n "$cal_fifo" ]]; then
+    echo 'V3.1 · 等待校准提示。空载、无人接触、主从臂静止至少 1 秒后输入 c 回车，等基线已锁定。'
+    calibration_keys </dev/tty &
+    cal_pid=$!
+    "${cmd[@]}" </dev/null || status=$?
+  else
+    "${cmd[@]}" || status=$?
+  fi
+  close_log_view
   trap - INT
   return "$status"
 }
@@ -210,8 +498,8 @@ calibrate_topcam() {
 }
 
 case "${1:-}" in
-  --help|-h) main_menu; teleop_menu; record_menu; topcam_menu; exit 0 ;;
-  right-gripper) record_right_gripper; exit $? ;;
+  --help|-h) main_menu; teleop_menu; record_menu; topcam_menu; produce_menu; exit 0 ;;
+  right-gripper) foreground record_right_gripper; exit $? ;;
   "") ;;
   *) echo '用法：tui' >&2; exit 2 ;;
 esac
@@ -222,24 +510,34 @@ while true; do
   read -rp '选择 > ' choice || exit 0
   case "$choice" in
     1) ./teleop right activate || continue ;;
-    2) show_follower || continue ;;
-    3)
+    2)
       while true; do
         check_follower
         teleop_menu
         read -rp '选择 > ' choice || exit 0
         case "$choice" in
+          3) show_follower || continue ;;
+          4) show_follower soft || continue ;;
+          5) show_follower half || continue ;;
+          6) show_follower 35 || continue ;;
+          7) show_follower v21 || continue ;;
+          9) show_follower v30 || continue ;;
+          10) show_follower v31 || continue ;;
+          8) foreground ../scripts/nero_next return_accuracy || continue ;;
           1) foreground ./teleop right leader --require-up || continue ;;
+          0) foreground ./teleop right leader-no-feedback --require-up || continue ;;
+          2) foreground ../scripts/nero_next feedback || continue ;;
           b|B) break ;;
           q|Q) exit 0 ;;
-          *) echo '请输入 1 或 b。' ;;
+          *) echo '请输入 3、4、5、6、7、8、9、10、1、0、2 或 b。' ;;
         esac
       done ;;
-    4) foreground ../.foundationpose/preview || continue ;;
-    5) record_session ;;
-    6) foreground ../scripts/nero_next || continue ;;
-    7) calibrate_topcam ;;
-    8) topcam_session ;;
+    3) foreground ../.foundationpose/preview || continue ;;
+    4) record_session ;;
+    5) foreground ../scripts/nero_next || continue ;;
+    6) calibrate_topcam ;;
+    7) topcam_session ;;
+    8) produce_session ;;
     q|Q) exit 0 ;;
     *) echo '请输入 1 至 8 或 q。' ;;
   esac

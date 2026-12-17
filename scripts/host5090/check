@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Offline only. The r24 bridge uses a generated trace, with no ROS node or device.
+set -eo pipefail
+cd "$(dirname "$(realpath "$0")")/../.."
+release=$(realpath -e ../nero-5090/current)
+manifest="config/candidates/5090-host-$(basename "$release").sha256"
+sha256sum --quiet -c "$manifest"
+(
+  cd "$release"
+  sha256sum --quiet -c contents.sha256
+  find source runtime guide lib -type l -printf '%p -> %l\n' | LC_ALL=C sort | diff -u symlinks.txt -
+)
+echo "部署文件校验通过 $release"
+export BRIAN_SPEED_PIN=bceeffeb5bfbdde75ddf4899f7cae803310a31441982338dfbe275923477752a
+exec scripts/host5090/run "$release" \
+    "$release/source/produce-speed-real-20261217-r24-PyEyB5-vis-xwv7qyd5/scripts/student_right" offline

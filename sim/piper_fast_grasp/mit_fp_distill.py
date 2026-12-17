@@ -69,7 +69,7 @@ def rollout(p, row, actor, oracle, collect):
         state = SimpleNamespace(q=q, width=width, qd=p.data.qvel[p.dofs])
         try:
             action, desired, tips = ctrl.predict(state, pose)
-            target = mit_waypoint(desired, p.target, state, p.period, fast_close=ctrl.fast_close)
+            target = mit_waypoint(desired, p.target, state, min(ctrl.period, p.period), fast_close=ctrl.fast_close)
             ctrl.check(state, pose, target, tips, area, pose if p.steps else None)
             if (abs(target[7]-width) > jaw_gap_limit(target[7], width, fast_close=ctrl.fast_close)
                     or not 0. <= target[7] <= .1):
@@ -122,14 +122,14 @@ def error(actor, x, y):
     # Jaw logits outside [-1, 1] have identical physical opening commands.
     pred = actor(x)
     residual = torch.cat([pred[:, :4]-y[:, :4], pred[:, 4:].clamp(-1, 1)-y[:, 4:].clamp(-1, 1)], 1)
-    return residual/torch.tensor(UNITS)
+    return residual/residual.new_tensor(UNITS)
 
 
 def fit(actor, dataset, epochs):
     x, y = dataset
     optimizer = torch.optim.Adam(actor.parameters(), lr=2e-5)
     for _ in range(epochs):
-        for idx in torch.randperm(len(x)).split(512):
+        for idx in torch.randperm(len(x), device=x.device).split(512):
             # Robust to a cube crossing the equivalent 90-degree yaw branch.
             diff = error(actor, x[idx], y[idx])
             loss = torch.nn.functional.smooth_l1_loss(diff, torch.zeros_like(diff), beta=.025)

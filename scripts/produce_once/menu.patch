@@ -1,0 +1,81 @@
+--- a/tui
++++ b/tui
+@@ -157,21 +157,25 @@
+   echo '  6. NEXT 右从臂外力矩估计（检查、训练、推理）'
+   echo '  7. TopCam 相机标定（RGB 内参 / 右臂笔尖手眼标定 · A4）'
+   echo '  8. TopCam 蒸馏 Student · 右臂抓取（100 Hz MIT + FoundationPose） / V7 柔顺仿真 / P、J 真机实验'
+-  echo '  9. 三水果连续抓扔（FoundationPose + PPO 仿真 / 只读相机）'
++  echo '  9. 三水果连续抓扔仿真 / 只读相机 / 右从臂单次上抛实验'
+   echo '  q. 退出'
+ }
+ 
+ produce_menu() {
+   echo
+-  echo '三水果连续抓扔 · 香蕉 / 胡萝卜 / 柠檬 · 不驱动机械臂'
++  echo '香蕉 / 胡萝卜 / 柠檬 · 1 至 4 不驱动机械臂'
+   echo '  1. MuJoCo 连续抓扔 · 自动补料 · 七轴与夹爪 PPO 100 Hz'
+   echo '  2. D435 只读预览 · 显示追踪 ID · 不运行 PPO'
+   echo '  3. 六件离线自检 · 无窗口 · 不开相机'
++  echo '  4. 单次上抛离线自检 · 三种道具 / 模拟 MIT 回执'
++  echo '  5. 真机实验 · 右从臂单次抓起并向接料盘上抛 · M 回位 / RUN 开相机 / G 一次'
+   echo '  b. 返回主菜单'
+ }
+ 
+ produce_session() {
+   local choice status root=../../produce-fp-20261216
++  local once=../../produce-once-20261216-r2 mode
++  local pin=685edfe5760e4439994f98ea54a11fc3af2bb1bf69f4fdd7b43ed346895d651f
+   local -a args
+   while true; do
+     check_follower
+@@ -181,9 +185,26 @@
+       1) args=(--view --count 0) ;;
+       2) args=(--camera) ;;
+       3) args=(--count 6) ;;
++      4|5)
++        mode=offline
++        if [[ "$choice" == 5 ]]; then
++          if [[ -n "$follower_pid" && "$follower_profile" != 标准档 ]]; then
++            echo '请使用 3 → 3 标准档右从臂。'
++            continue
++          fi
++          mode=deploy
++          echo '真机单次上抛。请关闭 9 → 2 预览。使用标准右从臂，先确认抱闸状态、急停、隔离区和接料盘。'
++          echo '一次放一件。G 触发后锁定目标，S 保持，Q 退出，无自动回位或重试。'
++        fi
++        status=0
++        BRIAN_ONCE_PIN="$pin" foreground "$once/scripts/student_right" "$mode" || status=$?
++        if (( status != 0 && status != 130 )); then
++          echo "单次上抛未完成（$status），请检查上方提示。" >&2
++        fi
++        continue ;;
+       b|B) return 0 ;;
+       q|Q) exit 0 ;;
+-      *) echo '请输入 1、2、3 或 b。'; continue ;;
++      *) echo '请输入 1 至 5 或 b。'; continue ;;
+     esac
+     if [[ ! -x "$root/scripts/produce_fp" ]] || ! (cd "$root" &&
+         sha256sum --quiet -c config/candidates/legion-produce-fp-20261216.sha256); then
+--- a/tests/test_produce_tui.py
++++ b/tests/test_produce_tui.py
+@@ -19,6 +19,10 @@
+     manifest = package / 'config/candidates/legion-produce-fp-20261216.sha256'
+     manifest.parent.mkdir(parents=True)
+     manifest.write_text(f'{hashlib.sha256(script.read_bytes()).hexdigest()}  scripts/produce_fp\n')
++    once = tmp_path / 'produce-once-20261216-r2/scripts/student_right'
++    once.parent.mkdir(parents=True)
++    once.write_text('#!/bin/bash\ntest "$BRIAN_ONCE_PIN" = "685edfe5760e4439994f98ea54a11fc3af2bb1bf69f4fdd7b43ed346895d651f" || exit 1\necho "ONCE $*"\n')
++    once.chmod(0o755)
+     if damaged:
+         script.write_text(script.read_text() + '# changed\n')
+     return subprocess.run([menu], input=keys, cwd=tmp_path, stdout=subprocess.PIPE,
+@@ -43,3 +47,9 @@
+ def test_entering_menu_does_not_launch(tmp_path):
+     output = run_menu(tmp_path, '9\n0\nb\nq\n')
+     assert '六件离线自检' in output and 'LAUNCH' not in output
++
++
++def test_once_modes_are_separate_explicit_choices(tmp_path):
++    output = run_menu(tmp_path, '9\n4\nb\n9\n5\nb\nq\n')
++    assert [s for s in output.splitlines() if s.startswith('ONCE')] == ['ONCE offline', 'ONCE deploy']
++    assert 'LAUNCH' not in output

@@ -153,6 +153,53 @@ class Worlds:
             mjw.kinematics(self.m, self.ref)
         self.check_fk = k.graph
 
+    def enable_prediction(self, *, vary_inertia=False):
+        """Independent 10 ms prediction with no block or applied wrench near the arm."""
+        e = plant()
+        e.delayed_gripper()
+        e.reset(seed=0)
+        if not e.gravity_compensated or abs(e.model.opt.timestep-.001) > 1e-8:
+            raise ValueError('Expected the 1 kHz gravity-compensated MIT plant')
+        # Perturb only the estimator's model. Never modify the controlled arm.
+        free_model = self.m
+        if vary_inertia:
+            free_model = self.prediction_model = mjw.put_model(e.model)
+            self.nominal_inertia = wp.to_torch(free_model.dof_armature).clone()
+            self.predicted_inertia = self.nominal_inertia.repeat(self.n, 1)
+            free_model.dof_armature = wp.from_torch(self.predicted_inertia)
+        free = self.free = mjw.put_data(e.model, e.data, nworld=self.n, nconmax=8, njmax=96)
+        self.free_q, self.free_v, self.free_warm, self.free_ctrl = map(
+            wp.to_torch, (free.qpos, free.qvel, free.qacc_warmstart, free.ctrl))
+        self.free_q[:, :3] = self.free_q.new_tensor([2., 2., 1.])
+        self.free_q[:, 3:7] = self.free_q.new_tensor([1., 0., 0., 0.])
+        mjw.step(free_model, free)
+        with wp.ScopedCapture() as sub:
+            mjw.step(free_model, free)
+        self.prediction = sub.graph
+
+    def vary_prediction(self, validation):
+        self.predicted_inertia.copy_(self.nominal_inertia)
+        if not validation:
+            # Keep half the worlds matched and vary the common armature scale in the rest.
+            n = self.n//2
+            scale = torch.empty((n, 1), device='cuda').uniform_(.94, 1.06)
+            self.predicted_inertia[:n, 6:13] *= scale
+
+    def unloaded_velocity(self, q, v, width, target):
+        # Use the same inputs as the CPU observer, including the measured opening.
+        self.free_q[:, 2] = 1.
+        self.free_q[:, 7:14] = q
+        self.free_q[:, 14] = .5*width
+        self.free_q[:, 15] = -.5*width
+        self.free_v.zero_()
+        self.free_v[:, 6:13] = v
+        self.free_warm.zero_()
+        self.free_ctrl[:, :7] = target
+        self.free_ctrl[:, 7:9] = self.free_q[:, 14:16]
+        for _ in range(10):
+            wp.capture_launch(self.prediction)
+        return self.free_v[:, 6:13]
+
     def substep(self):
         d, c = self.d, self.d.contact
         wp.launch(jaw_drive, self.n, inputs=[d.ctrl, self.goal, self.jaw])
@@ -239,7 +286,12 @@ class Worlds:
                                     (self.width+.006-self.command).clamp_min(0.))
         wp.to_torch(self.goal).copy_(.5*self.queue[:, 0])
         self.queue = torch.stack((self.queue[:, 1], self.command), 1)
-        self.wrench[:, self.body, :2] = force
+        # MuJoCo xfrc_applied is world force at the body COM followed by torque.
+        if force.shape not in ((self.n, 2), (self.n, 3)):
+            raise ValueError('Expected one XY or XYZ wrist force per world')
+        wrist = self.wrench[:, self.body]
+        wrist.zero_()
+        wrist[:, :force.shape[1]] = force
         self.previous = self.tip.clone()
         for _ in range(10):
             wp.capture_launch(self.physics)

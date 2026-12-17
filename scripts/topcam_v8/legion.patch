@@ -1,0 +1,305 @@
+--- source/scripts/student_policy_bridge.py
++++ edit/scripts/student_policy_bridge.py
+@@ -34,6 +34,7 @@
+             fields.update(event=event, monotonic=time.monotonic())
+             data = serialize_message(String(data=json.dumps(fields, allow_nan=False)))
+             writer.write(topic, data, time.time_ns())
++            return fields["monotonic"]
+         print(f"Student MCAP {folder}", file=sys.stderr, flush=True)
+         yield record
+     finally:
+@@ -59,7 +60,9 @@
+             time.sleep(.003)
+         raise ValueError("CAN 未确认 JS 模式" if js else "CAN 未确认 MIT 保持")
+ 
+-    def enter(self, profile=None, control_hz=50):
++    def enter(self, profile=None, control_hz=50, phase=None):
++        if phase not in ("step", "run") or profile != "mit_sysid_121443_v5" or control_hz != 100:
++            raise ValueError("实验抓取必须通过 N 或 G 启动 100 Hz MIT")
+         if self.active:
+             raise ValueError("Student 已接入")
+         if profile not in (None, "under2s_spatial_03", "open_first_followup", "mit_sysid_121443_v5"):
+@@ -91,7 +94,7 @@
+         self.last_command = (seed, sent_at)
+         entered = self.wait_mode(not self.mit, sent_at)
+         self.record("mit_started" if self.mit else "js_confirmed",
+-                    profile=profile, control_hz=control_hz, fast_close=self.fast_close, feedback=asdict(entered))
++                    profile=profile, control_hz=control_hz, fast_close=self.fast_close, phase=phase, feedback=asdict(entered))
+         return seed if self.timed else [*entered.q, entered.width]
+ 
+     def confirmed(self, state):
+@@ -152,6 +155,8 @@
+             raise ValueError("策略模式丢失，禁止重发旧动作")
+         if self.mit and (self.last_command is None or time.monotonic()-self.last_command[1] > .15):
+             raise ValueError("MIT 策略指令中断")
++        if state.joint_stamp is None or not 0 <= time.monotonic()-state.joint_stamp <= .050:
++            raise ValueError("新鲜关节反馈缺失，未发送柔顺目标")
+         target = list(request["target"])
+         try:
+             self.check_target(state, target)
+@@ -168,7 +173,9 @@
+             return "wait_for_pose"
+         # publish returns only after the follower acknowledges this exact waypoint.
+         self.last_command = (target, sent_at)
+-        self.record("target_accepted", feedback=asdict(state), **request)
++        ack = self.record("target_accepted", feedback=asdict(state), **request)
++        return dict(ack=ack, action_id=request["action_id"], target=target, joint_stamp=state.joint_stamp,
++                    q=state.q, qd=state.qd, width=state.width)
+ 
+ 
+ def return_stopped(source, output):
+@@ -184,7 +191,8 @@
+     root = Path(__file__).resolve().parents[1]/"runs"/("student_topcam" if topcam else "student_js")
+     with trial_log(root) as record:
+         if topcam:
+-            record("topcam", policy=topcam, scene="d435-right-20261214", control_hz=100)
++            record("topcam", policy="v7_legion_aug05c3", workspace=topcam,
++                   scene="d435-right-20261214", control_hz=100)
+         receipts = []
+         policy = PolicyJS(read, publish, None, record)
+         returning = False
+@@ -200,11 +208,11 @@
+                     if topcam and (req.get("profile"), req.get("control_hz")) != ("mit_sysid_121443_v5", 100):
+                         raise ValueError("TopCam 只接受 100 Hz MIT 直发")
+                     receipts.clear()
+-                    result = policy.enter(req.get("profile"), req.get("control_hz", 50))
++                    result = policy.enter(req.get("profile"), req.get("control_hz", 50), req.get("phase"))
+                 elif op == "target":
+                     result = policy.target(req)
+-                    if topcam and result is None:
+-                        receipts.append(time.monotonic())
++                    if topcam and isinstance(result, dict):
++                        receipts.append(result["ack"])
+                 elif op == "hold":
+                     policy.hold(req["reason"], keep_target=req.get("keep_target") is True)
+                     if len(receipts) >= 2:
+--- source/scripts/student_right
++++ edit/scripts/student_right
+@@ -1,6 +1,26 @@
+ #!/usr/bin/env bash
+ set -eo pipefail
+ cd "$(dirname "$(realpath "$0")")/.."
++export PYTHONDONTWRITEBYTECODE=1
++case "${1:-}" in
++    topcam)
++        [[ $# == 3 && "$3" == legion ]] || exit 2
++        echo "${BRIAN_LEGION_PIN:?请从新版 TUI 的 8 → P 启动}  topcam.sha256" | sha256sum --quiet -c -
++        sha256sum --quiet -c topcam.sha256
++        if [[ "$2" == results ]]; then
++            unset PYTHONPATH PYTHONHOME VIRTUAL_ENV LD_LIBRARY_PATH
++            source /opt/ros/jazzy/setup.bash
++            exec /usr/bin/python3 scripts/legion_results.py
++        fi
++        echo 'P 实验版 · V7 PPO + Legion 估力 · 首测请勿施加外力。'
++        set -- topcam "$2" centered ;;
++    preview|bridge)
++        [[ -n "${BRIAN_LEGION_PIN:-}" ]] || exit 2
++        echo "$BRIAN_LEGION_PIN  topcam.sha256" | sha256sum --quiet -c -
++        sha256sum --quiet -c topcam.sha256
++        if [[ "$1" == preview && " $* " != *" --topcam centered "* ]]; then exit 2; fi ;;
++    *) exit 2 ;;
++esac
+ topcam_mode=
+ if [[ "${1:-}" == topcam ]]; then
+     mode="${2:-}"
+@@ -9,7 +29,6 @@
+         echo '用法  scripts/student_right topcam offline|check|preview|deploy [student|centered|wide|06|04]' >&2
+         exit 2
+     fi
+-    if [[ -f topcam.sha256 ]]; then sha256sum -c --quiet topcam.sha256; fi
+     if [[ "$mode" == preview ]]; then exec scripts/student_right preview --topcam "$policy"; fi
+     # Validate the actual preview interpreter, assets and first inference before M.
+     scripts/student_right preview --topcam "$policy" --offline
+@@ -41,5 +60,5 @@
+ source .foundationpose/tools/preview_env.sh
+ export CUDA_CACHE_DISABLE=1
+ export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 OPENCV_FOR_THREADS_NUM=1
+-export PYTHONPATH="$PWD:$PWD/.foundationpose/tools:$PWD/dual_arm_teleop/scripts:$PYTHONPATH"
++export PYTHONPATH="$PWD/runtime:$PWD:$PWD/.foundationpose/tools:$PWD/dual_arm_teleop/scripts:$PYTHONPATH"
+ exec .foundationpose/preview-env/bin/python -m sim.piper_fast_grasp.student_right "$@"
+--- source/sim/piper_fast_grasp/residual_student.py
++++ edit/sim/piper_fast_grasp/residual_student.py
+@@ -165,24 +165,9 @@
+         stamp = state.stamp
+         if not np.isfinite(stamp) or not torch.isfinite(v).all():
+             raise ValueError('外力估计需要有效的速度与反馈时间戳')
+-        valid = self.clock > 0 and abs(stamp-self.last_stamp-.01) < .001
+-        if valid:
+-            predicted = None
+-            if self.free is not None:
+-                history = (*(a[0].numpy() for a in self.last), self.last_width)
+-                free_v = self.free.velocity(*history)
+-                predicted = v.new_tensor(free_v)[None]
+-            estimate = 10.*self.estimator(measurements(*self.last, v, predicted))
+-        else:
+-            estimate = x.new_zeros((1, self.axes))
++        # Only the opt-in package uses this path. Never fall back to the ideal-clock estimator.
++        estimate, valid = self.receipt_load()
+         self.estimates.append(estimate[0].tolist())
+-        # Screen possible finger contacts only on approach, before an intervention.
+-        # Test the raw estimate before compensating for low-force under-response.
+-        if (self.wrist_check and valid and self.response.mix[0] == 0 and state.width > .047
+-                and .032 < tip[2]-self.env.surface < .060 and estimate.norm() > .08
+-                and not self.free.consistent(history, estimate[0].numpy(), state.qd, free_v)):
+-            estimate = torch.zeros_like(estimate)
+-            self.sensitivity = QuietStart()
+         if self.fine:
+             estimate = self.sensitivity.apply(estimate, valid, bool(self.response.mix[0] > 0))
+         obs = self.response.observe(x, estimate)
+--- source/sim/piper_fast_grasp/student_right.py
++++ edit/sim/piper_fast_grasp/student_right.py
+@@ -182,6 +182,7 @@
+                  rectify=None, camera_feedback=None):
+         self.pipeline, self.scale, self.K, self.area, self.temp = pipeline, scale, K, area, temp
+         self.frame = self.error = None
++        self.registering_since = None
+         self.check_mask, self.inputs_only = check_mask, inputs_only
+         self.retry_tracking = retry_tracking
+         self.rectify = rectify
+@@ -245,10 +246,14 @@
+                             else:
+                                 mask = search.find(image, depth)
+                             if mask is not None:
++                                self.registering_since = time.monotonic()
+                                 self.frame = frame
+-                                tracker = tracker or Tracker(DEFAULT_MESH, self.temp, tracking_iterations=1)
+-                                logging.disable(logging.INFO)
+-                                T = tracker.estimate_pose(image, depth, self.K, mask)
++                                try:
++                                    tracker = tracker or Tracker(DEFAULT_MESH, self.temp, tracking_iterations=1)
++                                    logging.disable(logging.INFO)
++                                    T = tracker.estimate_pose(image, depth, self.K, mask)
++                                finally:
++                                    self.registering_since = None
+                                 if not self.check_mask:
+                                     search.verify(T, mask, depth)
+                                 previous = policy_pose(T, self.area.base_from_camera, None, CUBE_SYMMETRIES)
+@@ -325,7 +330,7 @@
+         ctrl = Controller()
+     print(f"右从臂 {binding} → {interface}，D435i {serial}", flush=True)
+     print(f"Student 权重 {checkpoint.relative_to(ROOT)}", flush=True)
+-    label = "TopCam" if topcam else ("MIT 辨识版" if mit else "JS 先张爪版")
++    label = "TopCam P · V7 PPO + Legion 估力" if topcam else ("MIT 辨识版" if mit else "JS 先张爪版")
+     hz = ctrl.control_hz if mit else round(1/PERIOD)
+     controls = (f"READY 后 N 走 {BATCH_SIZE} 步，G 连续，S 用 MIT 保持末条七轴和开度目标，Q 退出。"
+                 if after_homing else "只读预览，Q 退出。")
+@@ -491,7 +496,13 @@
+             elif not reason:
+                 last_msg = ""
+             if not check_mask:
+-                cv2.putText(vis, label, (10,22), cv2.FONT_HERSHEY_SIMPLEX, .56, (0,255,255), 2)
++                registering = vision.registering_since
++                if registering is not None and not active and frame.pose is None:
++                    label = f"FoundationPose registering | {max(0., now-registering):.1f} s"
++                tag = "YIELD" if ctrl.yielding else "V7-P"
++                if active and ctrl.grip.hold is not None:
++                    tag = "GRIP WAIT"
++                cv2.putText(vis, tag+" | "+label, (10,22), cv2.FONT_HERSHEY_SIMPLEX, .56, (0,255,255), 2)
+                 if topcam and after_homing:
+                     window.can_return = bool(trial and trial.anchor is not None and trial.mode in ("idle", "done"))
+                     if window.can_return:
+@@ -508,7 +519,10 @@
+     if after_homing and (offline or os.environ.get("BRIAN_STUDENT_TOPCAM") != policy
+                          or not os.environ.get("BRIAN_STUDENT_MUX_ID")):
+         raise ValueError("TopCam 策略与本次回位会话不一致")
+-    bundle = topcam_deploy.load(policy, DEFAULT_MESH)
++    if policy != "centered":
++        raise ValueError("实验抓取仅支持居中工作区")
++    from . import legion_live
++    bundle = legion_live.load(*topcam_deploy.load(policy, DEFAULT_MESH))
+     checkpoint, ctrl, camera = bundle
+     print(f"TopCam {policy}  {checkpoint.relative_to(ROOT)}  FoundationPose + 夹爪位移预测", flush=True)
+     topcam_deploy.offline_check(ctrl, camera)
+@@ -517,7 +531,22 @@
+     if not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
+         raise ValueError("请在图形桌面的终端运行 TopCam")
+     window = topcam_deploy.Window()
+-    window.run(WINDOW, lambda: run(after_homing=after_homing, topcam=bundle, window=window))
++    try:
++        window.run(WINDOW, lambda: run(after_homing=after_homing, topcam=bundle, window=window))
++    except Exception:
++        # The bridge MCAP only sees a disconnect if the preview worker fails.
++        # Save the original exception after the worker has released its resources.
++        import traceback
++        try:
++            folder = ROOT/"runs"/"preview_errors"
++            folder.mkdir(parents=True, exist_ok=True)
++            path = folder/f"{time.time_ns()}.log"
++            with path.open("x") as log:
++                traceback.print_exc(file=log)
++            print(f"预览报错详情 {path}", flush=True)
++        except OSError:
++            traceback.print_exc()
++        raise
+ 
+ 
+ if __name__ == "__main__":
+--- source/sim/piper_fast_grasp/student_trial.py
++++ edit/sim/piper_fast_grasp/student_trial.py
+@@ -121,7 +121,8 @@
+         options = dict(profile=self.ctrl.profile) if self.timed else {}
+         if self.mit:
+             options["control_hz"] = self.ctrl.control_hz
+-        confirmed = self.rpc("start", **options)
++        self.ctrl.require_fresh(state)
++        confirmed = self.rpc("start", phase=mode, **options)
+         self.ref = np.asarray(confirmed, dtype=float)
+         self.start_q = self.ref[:7].copy()
+         self.start_travel = 0.
+@@ -129,6 +130,7 @@
+         self.ramp_elapsed = 0.
+         self.started = self.last = time.monotonic()
+         self.mode = mode
++        self.ctrl.begin()
+         self.status = f"{self.motion} {mode.upper()} | S: MIT hold"
+         self.last_feedback = None
+         self.frozen = prediction if mode == "step" and not self.timed else None
+@@ -149,6 +151,8 @@
+                       qd_in=list(state.qd), width_in=state.width, effort_in=state.effort,
+                       feedback_time=state.stamp)
+         inputs["policy_action"] = action.tolist()
++        if self.ctrl.live:
++            inputs["compliance"] = self.ctrl.diagnostics()
+         return action, desired, tips, inputs
+ 
+     @staticmethod
+@@ -167,6 +171,11 @@
+     def stop(self, reason, *, terminal=False, keep_target=False):
+         # Cancel local advancement before waiting for the independent CAN confirmation.
+         active = self.mode in ("step", "run")
++        if self.ctrl.yielding:
++            terminal = True
++            if keep_target and not reason.startswith("Measured"):
++                reason = "Response interrupted | MIT hold | R to reset"
++        self.ctrl.end()
+         self.mode = "done" if terminal else "idle"
+         self.frozen = self.hold_stamp = None
+         self.still_samples.clear()
+@@ -288,15 +297,15 @@
+         if not self.mit:
+             tips = self.ctrl.check_segment(state, pose, target, self.area, self.anchor)
+         action_id = self.steps + int(not batch_by_arrival)
++        self.ctrl.require_fresh(state)
+         result = self.rpc("target", target=target.tolist(), image_time=stamp, phase=self.mode,
+                           current_pose_time=self.last_cube_stamp, pose_held=held_pose,
+                           current_pose=pose.tolist(), action=action.tolist(), ik_target=desired.tolist(),
+                           action_id=action_id, **inputs)
+         if result == "wait_for_pose":
+-            self.wait_for_pose(stamp)
+-            return
++            raise ValueError("发送前视觉已过期，本轮停止，禁止重用未确认的柔顺动作")
+         if self.mit:
+-            self.ctrl.accept()
++            self.ctrl.accept_receipt(result, action_id, target)
+         if self.timed and not self.mit:
+             self.start_travel = travel
+             self.ramp_elapsed = min(STARTUP_SECONDS, self.ramp_elapsed+dt)
+@@ -321,6 +330,8 @@
+         return action, target, tips
+ 
+     def wait_for_pose(self, stamp):
++        if self.ctrl.yielding:
++            raise ValueError("让位期间视觉中断，本轮停止")
+         # Keep the acknowledged position. Restart the slew from zero velocity
+         # and leave the last-command deadline running while vision catches up.
+         self.skipped_stamp = max(stamp, self.skipped_stamp) if self.skipped_stamp is not None else stamp

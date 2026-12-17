@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Independent child of the existing J session. Never starts or restarts a follower.
+set -eo pipefail
+cd "$(dirname "$(realpath "$0")")/.."
+j="$HOME/Brian/compliant/outputs/topcam_fp_timing_10_warm_100hz"
+export PYTHONDONTWRITEBYTECODE=1
+case "$1" in
+    deploy|offline|bridge-check|bridge|preview) ;;
+    *) exit 2 ;;
+esac
+echo "${BRIAN_SPEED_PIN:?请从 TUI 9 进入}  speed.sha256" | sha256sum --quiet -c -
+sha256sum --quiet -c speed.sha256
+(cd "$j" && echo "2ad6b2a415ac6c1b9c9679a49bfb1b7e1fd444a1060d422fe3ad955e906bd19a  topcam.sha256" | sha256sum --quiet -c - && sha256sum --quiet -c topcam.sha256)
+if [[ "$1" == deploy ]]; then
+    "$PWD/scripts/student_right" offline
+fi
+unset PYTHONHOME PYTHONPATH VIRTUAL_ENV LD_LIBRARY_PATH
+source "$j/dual_arm_teleop/config/local.env"
+if [[ "$1" == deploy || "$1" == bridge || "$1" == bridge-check ]]; then
+    source /opt/ros/jazzy/setup.bash
+    source "$j/dual_arm_teleop/install/local_setup.bash"
+    export PYTHONPATH="$PWD:$PWD/scripts:$j/scripts:$j/dual_arm_teleop/scripts:${PYTHONPATH:-}"
+    case "$1" in
+        deploy) exec /usr/bin/python3 scripts/student_deploy.py --topcam centered ;;
+        bridge) exec /usr/bin/python3 scripts/student_right_bridge.py bridge ;;
+        bridge-check) exec /usr/bin/python3 scripts/produce_once/bridge_check.py "$2" ;;
+    esac
+fi
+source "$j/.foundationpose/tools/preview_env.sh"
+export CUDA_HOME="$(realpath "$CUDA_HOME")"
+export TORCH_EXTENSIONS_DIR="$HOME/Brian/produce-fp-20261216/outputs/produce_fp/extensions"
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENCV_FOR_THREADS_NUM=1
+export PYTHONPATH="$j/runtime:$PWD:$j/.foundationpose/tools:$j/dual_arm_teleop/scripts:$PYTHONPATH"
+py="$(realpath "$j/.foundationpose/preview-env")/bin/python"
+if [[ "$1" == offline ]]; then
+    trace=$(mktemp)
+    trap 'unlink "$trace"' EXIT
+    "$py" -m sim.piper_fast_grasp.produce_probe_check "$trace"
+    "$PWD/scripts/student_right" bridge-check "$trace"
+    exit 0
+fi
+shift
+exec "$py" -u -m sim.piper_fast_grasp.produce_probe_live "$@"

@@ -1,0 +1,5 @@
+newmtl skin
+Kd 1 1 1
+Ks .35 .35 .35
+Ns 68
+map_Kd banana.png

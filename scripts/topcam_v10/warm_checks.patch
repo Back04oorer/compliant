@@ -1,0 +1,115 @@
+--- a/tests/check_topcam_timing_vision.py
++++ b/tests/check_topcam_timing_vision.py
+@@ -12,6 +12,54 @@
+ import mujoco
+ 
+ 
++class Startup(unittest.TestCase):
++    def test_preload_requires_run_and_reuses_tracker(self):
++        import io
++        from sim.piper_fast_grasp import topcam_deploy, legion_live
++        from contextlib import ExitStack
++        import logging
++        self.addCleanup(logging.disable, logging.root.manager.disable)
++        with ExitStack() as stack:
++            stack.enter_context(patch.dict(right.os.environ, BRIAN_STUDENT_TOPCAM="centered",
++                                           BRIAN_STUDENT_MUX_ID="fake", DISPLAY="mock"))
++            live = stack.enter_context(patch.object(right, "run"))
++            ui = stack.enter_context(patch.object(topcam_deploy, "Window"))
++            camera = stack.enter_context(patch.object(right.rs, "pipeline"))
++            tracker = stack.enter_context(patch.object(right, "Tracker"))
++            for token in (b"", b"\n", b"stop\n", b"RUN\n"):
++                stream = SimpleNamespace(buffer=io.BytesIO(token))
++                with patch.object(right.sys, "stdin", stream):
++                    right.run_topcam("centered", after_homing=True, wait_run=True)
++                if token != b"RUN\n":
++                    ui.assert_not_called()
++            camera.assert_not_called()
++            ui.assert_called_once()
++            self.assertEqual(tracker.call_count, 4)
++            ui.return_value.run.call_args.args[1]()
++            self.assertIs(live.call_args.kwargs["tracker"], tracker.return_value)
++            self.assertTrue(live.call_args.kwargs["after_homing"])
++
++    def test_native_output_restored_on_error(self):
++        import contextlib
++        import io
++        import os
++        before = [os.fstat(fd).st_ino for fd in (1,2)]
++        errors = io.StringIO()
++        with contextlib.redirect_stderr(errors), self.assertRaisesRegex(RuntimeError,"model"):
++            with right.quiet_preload():
++                os.write(2,b"preload failure")
++                raise RuntimeError("model")
++        self.assertIn("preload failure",errors.getvalue())
++        self.assertEqual(before,[os.fstat(fd).st_ino for fd in (1,2)])
++
++    def test_offline_cannot_open_camera_or_preload(self):
++        with patch.object(right, "Tracker") as tracker, patch.object(right.rs, "pipeline") as camera:
++            with self.assertRaises(ValueError):
++                right.run_topcam("centered", offline=True, wait_run=True)
++            camera.assert_not_called()
++            tracker.assert_not_called()
++
++
+ class Tracking(unittest.TestCase):
+     def setUp(self):
+         self.K = np.array([[600.,0.,320.],[0.,600.,240.],[0.,0.,1.]])
+--- a/tests/test_topcam_timing_home.py
++++ b/tests/test_topcam_timing_home.py
+@@ -338,3 +338,55 @@
+             assert len(sent) == 3
+         else:
+             assert len([mode for mode, _ in sent if mode == "js"]) == 1
++
++
++@pytest.mark.parametrize("case", ["cancel_m", "cancel_run", "bad_home", "bad_mit", "start"])
++def test_preload_gate(app, monkeypatch, case):
++    """No ROS calls, camera, or arm. The preview pipe receives only an authorized RUN."""
++    d = app.deploy
++    node = Mock()
++    node.count_publishers.return_value = node.count_subscribers.return_value = 1
++    node.create_subscription.side_effect = lambda typ, topic, cb, qos: cb(SimpleNamespace(data=d.CMD))
++    child = Mock(returncode=0)
++    child.poll.side_effect = lambda: 0 if child.stdin.write.called else None
++    events = []
++
++    def start(env, *, preload):
++        assert preload and env["BRIAN_STUDENT_MUX_ID"] == "mock"
++        events.append("preload")
++        return nullcontext(child)
++
++    def home(*args, **kwargs):
++        events.append("home")
++        return case != "cancel_m"
++
++    def mit(*args, **kwargs):
++        events.append("mit")
++        if case == "bad_mit" and events.count("mit") == 2:
++            raise ValueError("mit failed")
++
++    monkeypatch.setenv("DISPLAY", "mock")
++    monkeypatch.delenv("BRIAN_TUI_FOLLOWER_PID", raising=False)
++    monkeypatch.setattr(d, "sys", SimpleNamespace(stdin=Mock()))
++    d.sys.stdin.readline.return_value = "RUN" if case != "cancel_run" else ""
++    monkeypatch.setattr(d, "select", SimpleNamespace(select=lambda *a: ([1], [], [])))
++    monkeypatch.setattr(d, "termios", Mock())
++    monkeypatch.setattr(d, "rclpy", Mock())
++    for key in ("bound_interface", "require_follower", "preflight", "training_goal",
++                "probe_follower", "snapshot", "check_home"):
++        monkeypatch.setattr(d, key, Mock())
++    monkeypatch.setattr(d, "mux_identity", lambda *a, **kw: "mock")
++    monkeypatch.setattr(d, "check_mit_follower", mit)
++    monkeypatch.setattr(d, "prepare_start", home)
++    monkeypatch.setattr(d, "preview_process", start)
++    if case == "bad_home":
++        d.check_home.side_effect = [None, ValueError("home failed")]
++    with (pytest.raises(ValueError, match="failed") if case.startswith("bad") else nullcontext()):
++        d.deploy(node, topcam="centered")
++    assert events[:3] == ["mit", "preload", "home"]
++    if case == "start":
++        assert events[-1] == "mit"
++        child.stdin.write.assert_called_once_with(b"RUN\n")
++        child.stdin.close.assert_called_once()
++    else:
++        child.stdin.write.assert_not_called()

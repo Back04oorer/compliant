@@ -14,6 +14,52 @@ from .mit_trial_eval import trial_episode
 from .run_record import write_json
 
 
+def surface_pixels(transform, rgb, depth, K):
+    """Check the visible surfaces of a 40 mm black cube against this RGB-D frame.
+
+    Use the first intersection of each camera ray with the oriented cube.
+    A nearer object may mask part of it. Background behind the predicted
+    surface and inconsistent colours count against the hypothesis.
+    """
+    center, rotation = transform[:3, 3], transform[:3, :3]
+    if not np.isfinite(transform).all() or center[2] < .08:
+        return 0
+    corners = np.indices((2, 2, 2)).reshape(3, -1).T*.040-.020
+    image = (corners @ rotation.T+center) @ K.T
+    uv = image[:, :2]/image[:, 2:]
+    x0, y0 = np.maximum(np.floor(uv.min(0)).astype(int), 0)
+    x1, y1 = np.minimum(np.ceil(uv.max(0)).astype(int)+1, depth.shape[::-1])
+    if x1-x0 < 8 or y1-y0 < 8:
+        return 0
+    v, u = np.mgrid[y0:y1, x0:x1]
+    rays = np.stack(((u-K[0, 2])/K[0, 0], (v-K[1, 2])/K[1, 1], np.ones_like(u)), -1) @ rotation
+    rays = np.where(np.abs(rays) < 1e-9, 1e-9, rays)
+    offset = center @ rotation
+    a, b = (offset-.020)/rays, (offset+.020)/rays
+    near = np.minimum(a, b).max(-1)
+    far = np.maximum(a, b).min(-1)
+    observed = depth[y0:y1, x0:x1]
+    visible = (near > 0) & (far-near > .003) & (observed >= near-.006)
+    dark = rgb[y0:y1, x0:x1].max(-1) <= 85
+    match = visible & dark & (np.abs(observed-near) < .0035)
+    count = int(match.sum())
+    if (count < max(80, .60*visible.sum()) or np.ptp(u[match]) < 7 or np.ptp(v[match]) < 7):
+        return 0
+    return count
+
+
+class SurfaceTracker(TopCamTracker):
+    """Simulation only. Check the rim if the central patch is occluded."""
+    def verify_track(self, transform, rgb, depth):
+        self.support = 0
+        try:
+            super().verify_track(transform, rgb, depth)
+        except ValueError:
+            self.support = surface_pixels(transform, rgb, depth, self.K)
+            if not self.support:
+                raise
+
+
 def camera_source(env, tracker, frames):
     last_tip = None
 
@@ -35,7 +81,12 @@ def camera_source(env, tracker, frames):
             frames.append(dict(step=step, error=str(error)))
             return None
         last_tip = tip
-        frames.append(dict(step=step, estimate=pose.tolist(), track_ms=ms))
+        record = dict(step=step, estimate=pose.tolist(), track_ms=ms)
+        if getattr(tracker, 'support', 0):
+            # Offline diagnostic only, after acceptance. Never feed truth into tracking.
+            record.update(surface_pixels=tracker.support,
+                          diagnostic_error_mm=float(1000*np.linalg.norm(pose[:3]-env.data.xpos[env.box_body])))
+        frames.append(record)
         return pose
     return camera
 

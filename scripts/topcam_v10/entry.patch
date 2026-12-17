@@ -1,0 +1,100 @@
+--- a/tui
++++ b/tui
+@@ -141,5 +141,5 @@
+   echo '  6. NEXT 右从臂外力矩估计（检查、训练、推理）'
+   echo '  7. TopCam 相机标定（RGB 内参 / 右臂笔尖手眼标定 · A4）'
+-  echo '  8. TopCam 蒸馏 Student · 右臂抓取（100 Hz MIT + FoundationPose） / V7 柔顺仿真 / P 柔顺真机实验'
++  echo '  8. TopCam 蒸馏 Student · 右臂抓取（100 Hz MIT + FoundationPose） / V7 柔顺仿真 / P、J 真机实验'
+   echo '  q. 退出'
+ }
+@@ -153,5 +153,5 @@
+     echo '  1. 离线核对模型、标定与首步     4. 离线抓取自检（不接相机或机械臂）'
+     echo '  2. 只读相机预览与首步推理（需已有反馈）     R. 离线回放历史抓取反馈'
+-    echo '  3. V 仍为仿真版。P 切到独立的真机实验版（先测无推）'
++    echo '  3. V 仍为仿真版。P 切到夹持确认版，J 切到夹爪时序版（先测无推）'
+     echo '  C 居中版 / S 原版 / W 宽区版 / b 返回主菜单'
+     return 0
+@@ -159,4 +159,9 @@
+   echo 'TopCam 蒸馏 Student · 100 Hz MIT 重力补偿 · 30 Hz FoundationPose'
+   case "${1:-centered}" in
++    timing) echo '  当前 J · 夹爪时序版 140e5b68 · 遮挡保持 · 视觉上限 200 ms · 20 × 30 cm 居中 · V7 + Legion XYZ 估力'
++            echo '  不额外等待夹持确认。首测用 40 mm 黑方块，请勿施加外力。'
++            echo '  窗口 R 原地放开直接回位，请确认落点和路径已清空。'
++            echo '  让位限时 0.75 s、指尖偏移限 65 mm。S 是保持，非急停。'
++            echo '  K. 查看 J 的抓取结果和让位步数（Q 关闭抓取窗口后查看）' ;;
+     legion) echo '  当前 P · 实验真机 · 20 × 30 cm 居中 · V7 PPO + Legion XYZ 估力'
+             echo '  首测请勿施加外力。让位限时 0.75 s、指尖偏移限 65 mm。S 是保持，非急停。'
+@@ -168,5 +173,5 @@
+   echo '  c 居中 20 × 30 cm（默认） / s 原版 5 × 9 cm / w 实验版 30 × 30 cm'
+   echo '  V. V7 柔顺 PPO · 交互仿真、只读预览与回放'
+-  echo '  P. 柔顺真机实验 · V7 PPO + Legion 估力（先测无推）'
++  echo '  P. 柔顺真机实验 · 低位夹持确认     J. 夹爪时序版 · 无额外等待（先测无推）'
+   if [[ -n "$follower_pid" ]]; then
+     echo "  本窗口右从臂 $follower_profile PID $follower_pid，真机部署仅支持标准档，请先停止右主臂。"
+@@ -211,4 +216,5 @@
+   local choice mode status policy=centered candidate="$topcam_centered_dir"
+   local legion_pin=4074031925a560604ab40a5026dcf7f5279bcf1778fcce18e71b5657db6943d0
++  local timing_pin=TIMING_SHA256
+   while true; do
+     check_follower
+@@ -218,4 +224,5 @@
+       v|V) policy=v7; candidate=; continue ;;
+       p|P) policy=legion; candidate=../outputs/topcam_fp_compliant_08_100hz; continue ;;
++      j|J) policy=timing; candidate=../outputs/topcam_fp_timing_10_vision_100hz; continue ;;
+       c|C) policy=centered; candidate="$topcam_centered_dir"; continue ;;
+       s|S) policy=student; candidate="$topcam_dir"; continue ;;
+@@ -238,7 +245,7 @@
+         mode=deploy ;;
+       4) mode=offline ;;
+-      k|K) if [[ "$policy" != legion ]]; then echo '从 P 查看实验抓取记录。'; continue; fi
++      k|K) if [[ "$policy" != legion && "$policy" != timing ]]; then echo '从 P 或 J 查看各自的实验记录。'; continue; fi
+            mode=results ;;
+-      *) echo '请输入 1 至 4、c、s、w、v、p 或 b。'; continue ;;
++      *) echo '请输入 1 至 4、c、s、w、v、p、j 或 b。'; continue ;;
+     esac
+     if [[ ! -x "$candidate/scripts/student_right" || ! -f "$candidate/topcam.sha256" ]]; then
+@@ -248,5 +255,11 @@
+     # Keep the TUI-owned follower running while the foreground command exits.
+     status=0
+-    if [[ "$policy" == legion ]]; then
++    if [[ "$policy" == timing ]]; then
++      if ! (cd "$candidate" && echo "$timing_pin  topcam.sha256" | sha256sum --quiet -c - && sha256sum --quiet -c topcam.sha256); then
++        echo 'J 时序版校验未通过，未启动任何策略。' >&2
++        continue
++      fi
++      BRIAN_TIMING_PIN="$timing_pin" foreground "$candidate/scripts/student_right" topcam "$mode" "$policy" || status=$?
++    elif [[ "$policy" == legion ]]; then
+       if ! (cd "$candidate" && echo "$legion_pin  topcam.sha256" | sha256sum --quiet -c - && sha256sum --quiet -c topcam.sha256); then
+         echo 'P 实验版校验未通过，未启动任何策略。' >&2
+--- a/verify.py
++++ b/verify.py
+@@ -57,4 +57,8 @@
+         folder, = Path(tmp).iterdir()
+         events = list(results.rows(folder))
++        marker = next(r for r in events if r["event"]=="topcam")
++        assert marker["policy"]=="timing_10_v7_aug05c3"
++        assert marker["student_sha256"]=="140e5b68577ea86e2369fdd6212487b484f934360eede1b8698e7e7c98c23962"
++        denied(lambda: list(results.trials([dict(marker, policy="v7_legion_aug05c3")])))
+         accepted = next(r for r in events if r["event"]=="target_accepted")
+         assert receipt["ack"] == accepted["monotonic"]
+@@ -81,6 +85,12 @@
+     import torch
+     from sim.piper_fast_grasp import legion_live as live, student_trial as st
+-    base = Path("outputs/pose_student/topcam_center_20x30_02/fit/student.pt")
++    from sim.piper_fast_grasp.mit_student import load
++    base = Path("outputs/pose_student/timing_10/curve5/ppo_000.pt")
++    denied(lambda: live.LegionStudent(live.V7_TRAIN_BASE))
+     ctrl = live.LegionStudent(base)
++    candidate = load(base)
++    for a,b in zip(candidate.parameters(),ctrl.actor.parameters(),strict=True):
++        assert torch.equal(a,b)
++    assert not hasattr(ctrl,"grip")
+     if vision:
+         # Run this switch in a separate test process, just as the GPU tracker
+@@ -119,4 +129,6 @@
+             ctrl.predict(state, pose)
+         assert not ctrl.live and ctrl.progress is None and not ctrl.sensor.history
++        denied(lambda: trial.start("run",state,None,clock.now))
++        assert not events
+         state.joint_stamp = None
+         denied(lambda: trial.start("run", state, pose, clock.now))

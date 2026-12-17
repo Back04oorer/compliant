@@ -1,0 +1,123 @@
+--- a/scripts/student_right
++++ b/scripts/student_right
+@@ -5,6 +5,6 @@
+ case "${1:-}" in
+     topcam)
+-        [[ $# == 3 && "$3" == legion ]] || exit 2
+-        echo "${BRIAN_LEGION_PIN:?请从新版 TUI 的 8 → P 启动}  topcam.sha256" | sha256sum --quiet -c -
++        [[ $# == 3 && "$3" == timing ]] || exit 2
++        echo "${BRIAN_TIMING_PIN:?请从新版 TUI 的 8 → J 启动}  topcam.sha256" | sha256sum --quiet -c -
+         sha256sum --quiet -c topcam.sha256
+         if [[ "$2" == results ]]; then
+@@ -13,9 +13,9 @@
+             exec /usr/bin/python3 scripts/legion_results.py
+         fi
+-        echo 'P 实验版 · V7 PPO + Legion 估力 · 首测请勿施加外力。'
++        echo 'J 夹爪时序版 140e5b68 · 无额外等待 · 首测请勿施加外力。'
+         set -- topcam "$2" centered ;;
+     preview|bridge)
+-        [[ -n "${BRIAN_LEGION_PIN:-}" ]] || exit 2
+-        echo "$BRIAN_LEGION_PIN  topcam.sha256" | sha256sum --quiet -c -
++        [[ -n "${BRIAN_TIMING_PIN:-}" ]] || exit 2
++        echo "$BRIAN_TIMING_PIN  topcam.sha256" | sha256sum --quiet -c -
+         sha256sum --quiet -c topcam.sha256
+         if [[ "$1" == preview && " $* " != *" --topcam centered "* ]]; then exit 2; fi ;;
+--- a/scripts/student_policy_bridge.py
++++ b/scripts/student_policy_bridge.py
+@@ -192,5 +192,6 @@
+     with trial_log(root) as record:
+         if topcam:
+-            record("topcam", policy="v7_legion_aug05c3", workspace=topcam,
++            record("topcam", policy="timing_10_v7_aug05c3", workspace=topcam,
++                   student_sha256="140e5b68577ea86e2369fdd6212487b484f934360eede1b8698e7e7c98c23962",
+                    scene="d435-right-20261214", control_hz=100)
+         receipts = []
+--- a/scripts/legion_results.py
++++ b/scripts/legion_results.py
+@@ -1,3 +1,3 @@
+-"""Summarize only completed on-disk P sessions, without a ROS node or device."""
++"""Summarize completed J sessions without a ROS node or device."""
+ import json
+ from pathlib import Path
+@@ -22,6 +22,7 @@
+     for event in events:
+         kind = event["event"]
+-        if kind == "topcam" and event["policy"] != "v7_legion_aug05c3":
+-            raise ValueError("非 P 实验版记录")
++        if kind == "topcam" and (event["policy"] != "timing_10_v7_aug05c3"
++                or event.get("student_sha256") != "140e5b68577ea86e2369fdd6212487b484f934360eede1b8698e7e7c98c23962"):
++            raise ValueError("非 J 时序版记录")
+         if kind == "return_finished" and event["arrived"]:
+             if current:
+@@ -48,5 +49,5 @@
+     paths = sorted(root.glob("*/metadata.yaml"))
+     if not paths:
+-        print("P 尚无已关闭的抓取记录。完成试验后按 Q 关闭抓取窗口再查看。")
++        print("J 尚无已关闭的抓取记录。完成试验后按 Q 关闭抓取窗口再查看。")
+         return
+     for path in paths[-5:]:
+--- a/sim/piper_fast_grasp/topcam_deploy.py
++++ b/sim/piper_fast_grasp/topcam_deploy.py
+@@ -19,5 +19,5 @@
+ SIZE = (640, 480)
+ CANDIDATES = {
+-    "centered": ("topcam_center_20x30_02/fit", "0cd793f3566225bca8e64fffba1ea7b7f8cfa8d9d649631a6dd9354127e3113d"),
++    "centered": ("timing_10/curve5", "140e5b68577ea86e2369fdd6212487b484f934360eede1b8698e7e7c98c23962"),
+     "wide": ("topcam_30cm_01/fit_final", "288ea6424e604d36217b072f78dc87c5bf12ef19609fdcbba7b892a68519859f"),
+     "student": ("topcam_fp_06_distill_01/fit", mit_student.TOPCAM_STUDENT_SHA256),
+@@ -34,5 +34,5 @@
+ def load(policy, mesh):
+     folder, digest = CANDIDATES[policy]
+-    checkpoint = ROOT / "outputs/pose_student" / folder / "student.pt"
++    checkpoint = ROOT / "outputs/pose_student" / folder / ("ppo_000.pt" if policy=="centered" else "student.pt")
+     require_digest(checkpoint, digest)
+     require_digest(REPORT, "7b4ae94f7cabad528e42abb0b9e15d6e55a675d14e7079bb5895dbe1ff21a9ca")
+--- a/sim/piper_fast_grasp/legion_live.py
++++ b/sim/piper_fast_grasp/legion_live.py
+@@ -14,9 +14,11 @@
+ from .legion_observer import V7, V7_DIGEST
+ from .mit_fp_vision import plant
+-from .mit_student import MitStudent
++from .mit_student import MitStudent, load as load_student
+ from .residual_policy import TransitResponse
+ from .residual_student import QuietStart, ResidualStudent
+ 
+ OBSERVER = Path("outputs/pose_student/legion_observer_08/aug05c3/observer.pt")
++V7_TRAIN_BASE = Path("outputs/pose_student/topcam_center_20x30_02/fit/student.pt")
++TIMING_SHA256 = "140e5b68577ea86e2369fdd6212487b484f934360eede1b8698e7e7c98c23962"
+ OBSERVER_SHA256 = "72dfde533da9c4b828e218a5183539f2ce3a26add5aff5f61341320aaca3a497"
+ WINDOW_MS = 28
+@@ -134,8 +136,17 @@
+         if digest(V7) != V7_DIGEST:
+             raise ValueError("V7 PPO 校验失败")
++        if digest(base) != TIMING_SHA256:
++            raise ValueError("J 时序版 Student 校验失败")
+         torch.set_num_threads(1)
+         env = plant()
+         env.delayed_gripper()
+-        super().__init__(base, V7, env, fine=True, wrist_reserve=True)
++        # Retain the original V7 training-pair check. This independent recipe
++        # binds the exact replacement Student used in the paired timing audit.
++        super().__init__(V7_TRAIN_BASE, V7, env, fine=True, wrist_reserve=True)
++        timing = load_student(base)
++        for field in ("control_hz","scene_name","lift_feedback","wide","centered","fast_close"):
++            if getattr(timing,field) != getattr(self.actor,field):
++                raise ValueError(f"J 时序版与 V7 训练基座不匹配 {field}")
++        self.actor = timing
+         if not (self.sustain and self.axes == 3 and self.actor.centered and self.control_hz == 100
+                 and self.stiffness == 40. and self.fast_close):
+@@ -238,4 +249,4 @@
+     finally:
+         ctrl.end()
+-    print("实验真机 P · V7 PPO dbc7c9fb + Legion 估力 72dfde53 · 首步和 8 帧回执自检通过。", flush=True)
++    print("时序版 J · Student 140e5b68 + V7 dbc7c9fb + Legion 估力 72dfde53 · 首步和 8 帧回执自检通过。", flush=True)
+     return base, ctrl, camera
+--- a/sim/piper_fast_grasp/student_right.py
++++ b/sim/piper_fast_grasp/student_right.py
+@@ -500,5 +500,5 @@
+                 if registering is not None and not active and frame.pose is None:
+                     label = f"FoundationPose registering | {max(0., now-registering):.1f} s"
+-                tag = "YIELD" if ctrl.yielding else "V7-P"
++                tag = "V7-J YIELD" if ctrl.yielding else "V7-J"
+                 cv2.putText(vis, tag+" | "+label, (10,22), cv2.FONT_HERSHEY_SIMPLEX, .56, (0,255,255), 2)
+                 if topcam and after_homing:

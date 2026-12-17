@@ -1,0 +1,102 @@
+--- a/sim/piper_fast_grasp/student_trial.py
++++ b/sim/piper_fast_grasp/student_trial.py
+@@ -175,8 +175,4 @@
+         # Cancel local advancement before waiting for the independent CAN confirmation.
+         active = self.mode in ("step", "run")
+-        if self.ctrl.yielding:
+-            terminal = True
+-            if keep_target and not reason.startswith("Measured"):
+-                reason = "Response interrupted | MIT hold | R to reset"
+         self.ctrl.end()
+         self.mode = "done" if terminal else "idle"
+@@ -343,6 +339,4 @@
+ 
+     def wait_for_pose(self, stamp):
+-        if self.ctrl.yielding:
+-            raise ValueError("让位期间视觉中断，本轮停止")
+         # Keep the acknowledged position. Restart the slew from zero velocity
+         # and leave the last-command deadline running while vision catches up.
+--- a/sim/piper_fast_grasp/student_right.py
++++ b/sim/piper_fast_grasp/student_right.py
+@@ -348,5 +348,5 @@
+     print(f"右从臂 {binding} → {interface}，D435i {serial}", flush=True)
+     print(f"Student 权重 {checkpoint.relative_to(ROOT)}", flush=True)
+-    label = "TopCam J · V7 PPO + Legion 估力 · 遮挡保持" if topcam else ("MIT 辨识版" if mit else "JS 先张爪版")
++    label = "TopCam J · 连续 PPO + Legion 估力 · 遮挡保持" if topcam else ("MIT 辨识版" if mit else "JS 先张爪版")
+     hz = ctrl.control_hz if mit else round(1/PERIOD)
+     controls = (f"READY 后 N 走 {BATCH_SIZE} 步，G 连续，S 用 MIT 保持末条七轴和开度目标，Q 退出。"
+@@ -522,5 +522,5 @@
+                 if registering is not None and not active and frame.pose is None:
+                     label = f"FoundationPose registering | {max(0., now-registering):.1f} s"
+-                tag = "V7-J YIELD" if ctrl.yielding else "V7-J"
++                tag = "J CONTINUOUS"
+                 cv2.putText(vis, tag+" | "+label, (10,22), cv2.FONT_HERSHEY_SIMPLEX, .56, (0,255,255), 2)
+                 if topcam and after_homing:
+--- a/sim/piper_fast_grasp/mit_student.py
++++ b/sim/piper_fast_grasp/mit_student.py
+@@ -258,4 +258,7 @@
+         return self.features
+ 
++    def adjust(self, action):
++        return action
++
+     def predict(self, state, pose, *, previous_opening=None):
+         self.observe(state, pose)
+@@ -273,4 +276,5 @@
+         if getattr(self.actor, "lift_feedback", None) == TOPCAM_LIFT:
+             tilt_weight = lift_feedback(action, self.pending, self.progress, env.surface, self.period)
++        action = self.adjust(action)
+         if action[2] > 0 and width < .035:
+             raise ValueError("夹爪已接近空夹目标，停止抬升")
+--- a/scripts/legion_results.py
++++ b/scripts/legion_results.py
+@@ -22,5 +22,5 @@
+     for event in events:
+         kind = event["event"]
+-        if kind == "topcam" and (event["policy"] != "timing_10_v7_aug05c3"
++        if kind == "topcam" and (event["policy"] not in ("timing_10_v7_aug05c3", "continuous_11")
+                 or event.get("student_sha256") != "140e5b68577ea86e2369fdd6212487b484f934360eede1b8698e7e7c98c23962"):
+             raise ValueError("非 J 时序版记录")
+@@ -31,5 +31,5 @@
+         if kind == "mit_started":
+             if not current:
+-                current = dict(run=False, steps=0, active=0, passed=False, stop="无验收记录")
++                current = dict(run=False, steps=0, peak=0., continuous=False, passed=False, stop="无验收记录")
+             current["run"] |= event.get("phase") == "run"
+         if not current:
+@@ -37,5 +37,8 @@
+         if kind == "target_accepted":
+             current["steps"] += 1
+-            current["active"] += int(event["compliance"]["yielding"])
++            correction = event["compliance"].get("correction")
++            if correction is not None:
++                current["continuous"] = True
++                current["peak"] = max(current["peak"], sum(v*v for v in correction[:3])**.5*1000)
+         elif kind == "observation" and event.get("status") == "Measured lift >=200 mm for 1 s":
+             current["passed"] = True
+@@ -61,5 +64,6 @@
+                 mode = "G" if r["run"] else "N"
+                 result = "通过" if r["passed"] else "未验收 · "+r["stop"]
+-                print(f"  {i:2}  {mode}  {r['steps']} 步  让位 {r['active']} 步  {result}")
++                label = f"最大 XYZ 指令修正 {r['peak']:.2f} mm" if r["continuous"] else "旧版或无指令"
++                print(f"  {i:2}  {mode}  {r['steps']} 步  {label}  {result}")
+     print("最近 5 个已关闭会话。以回位完成分轮，同轮暂停续跑只算一次。")
+     print("G 启动后中断也计入分母，纯 N 单列。通过条件为视觉确认抬升至少 200 mm 并稳定 1 s。")
+--- a/scripts/student_policy_bridge.py
++++ b/scripts/student_policy_bridge.py
+@@ -192,5 +192,5 @@
+     with trial_log(root) as record:
+         if topcam:
+-            record("topcam", policy="timing_10_v7_aug05c3", workspace=topcam,
++            record("topcam", policy="continuous_11", actor_sha256="ACTOR_DIGEST", workspace=topcam,
+                    student_sha256="140e5b68577ea86e2369fdd6212487b484f934360eede1b8698e7e7c98c23962",
+                    scene="d435-right-20261214", control_hz=100)
+--- a/scripts/student_right
++++ b/scripts/student_right
+@@ -13,5 +13,5 @@
+             exec /usr/bin/python3 scripts/legion_results.py
+         fi
+-        echo 'J 夹爪时序版 140e5b68 · 无额外等待 · 首测请勿施加外力。'
++        echo 'J 连续 PPO 版 140e5b68 · 无额外等待 · 首测请勿施加外力。'
+         set -- topcam "$2" centered ;;
+     preview|bridge)

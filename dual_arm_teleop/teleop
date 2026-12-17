@@ -3,12 +3,14 @@ set -eo pipefail
 cd "$(dirname "$(realpath "$0")")"
 export NERO_TELEOP_SCOPE=dual
 if [[ "${1:-}" == right ]]; then export NERO_TELEOP_SCOPE=right; shift; fi
+usage='用法: ./teleop [right] check|follower|leader 或 ./teleop right activate|pair|leader-no-feedback'
 case "${1:-help}" in
-    help|-h|--help) echo '用法: ./teleop [right] check|follower|leader 或 ./teleop right activate|pair'; exit 0 ;;
-    activate|pair) [[ "$NERO_TELEOP_SCOPE" == right ]] || exit 2; mode="$1" ;;
+    help|-h|--help) echo "$usage"; exit 0 ;;
+    activate|pair|leader-no-feedback) [[ "$NERO_TELEOP_SCOPE" == right ]] || { echo "$usage" >&2; exit 2; }; mode="$1" ;;
     check|follower|leader) mode="$1" ;;
-    *) echo '用法: ./teleop [right] check|follower|leader 或 ./teleop right activate|pair' >&2; exit 2 ;;
+    *) echo "$usage" >&2; exit 2 ;;
 esac
+shift
 unset CONDA_PREFIX VIRTUAL_ENV PYTHONHOME PYTHONPATH AMENT_PREFIX_PATH CMAKE_PREFIX_PATH COLCON_PREFIX_PATH NERO_LOADED_CONFIG
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export NERO_CONFIG="$PWD/config/local.env"
@@ -17,6 +19,10 @@ if [[ "$mode" == activate ]]; then
     exec /usr/bin/python3 scripts/dual_can.py activate
 fi
 teleop_preset_nero_gripper_v112_no_camera
+if [[ "$mode" == leader-no-feedback ]]; then
+    mode=leader
+    export MIT_ENABLE_TOR=false GRAVITY_MIX_MODE=gravity_only ENABLE_GRIPPER_HAPTIC=false
+fi
 if [[ ! -r install/local_setup.bash ]]; then
     echo '请先运行 ./scripts/build_ros2.sh --build-only' >&2
     exit 1
@@ -30,7 +36,16 @@ fi
 if [[ "$mode" == pair ]]; then
     exec /usr/bin/python3 scripts/right_pair.py
 fi
-/usr/bin/python3 scripts/dual_can.py "$@"
+if [[ "$mode" == leader && "$NERO_TELEOP_SCOPE" == right ]]; then
+    # Share the pair launcher's lock across both right-leader modes.
+    mkdir -p "$HOME/.cache/agilx-teleop"
+    exec 8>>"$HOME/.cache/agilx-teleop/right.lock"
+    flock -n 8 || { echo '右主臂已被占用，请先退出原主臂。' >&2; exit 1; }
+fi
+/usr/bin/python3 scripts/dual_can.py "$mode" "$@"
+if [[ "$mode" == leader && "$MIT_ENABLE_TOR" == false ]]; then
+    echo '右主臂 · 力反馈关闭（保留重力补偿、关节阻尼和夹爪开度跟随）'
+fi
 if [[ "$mode" != check ]]; then
     exec ./scripts/run_teleop_dual.sh "$mode"
 fi

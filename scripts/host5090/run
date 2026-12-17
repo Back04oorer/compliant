@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Scope Jazzy and the deployment artifacts to this child. CAN setup stays on the host.
+set -eo pipefail
+repo=$(cd "$(dirname "$(realpath "$0")")/../.." && pwd)
+release=$(realpath -e "$1")
+shift
+app="$release/source/compliant"
+runtime="$release/runtime"
+export BRIAN_5090_RELEASE="$release"
+export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+export TORCH_CUDA_ARCH_LIST=12.0 MAX_JOBS=2
+export CC="$repo/.foundationpose/tools/gcc" CXX="$repo/.foundationpose/tools/g++"
+cuda="$repo/.foundationpose/env"
+export CPATH="$cuda/targets/x86_64-linux/include:$cuda/include"
+export LIBRARY_PATH="$cuda/lib:$cuda/targets/x86_64-linux/lib/stubs"
+export PATH="$repo/.foundationpose/tools:$cuda/bin:$PATH"
+if [[ "$1" == */topcam_v7_duration_07/launch ]]; then
+    export PATH="$PATH:$repo/scripts/host5090/v7"
+fi
+export XDG_CACHE_HOME="$repo/.foundationpose/cache"
+unset PYTHONHOME PYTHONPATH LD_LIBRARY_PATH VIRTUAL_ENV CONDA_PREFIX AMENT_PREFIX_PATH CMAKE_PREFIX_PATH COLCON_PREFIX_PATH
+exec bwrap --die-with-parent --bind / / --dev-bind /dev /dev --proc /proc \
+    --tmpfs /opt --ro-bind "$runtime/opt/ros" /opt/ros \
+    --ro-bind "$(realpath /usr/bin/python3)" /opt/host-python \
+    --ro-bind "$repo/scripts/host5090/python-ros" "$(realpath /usr/bin/python3)" \
+    --bind "$repo/.foundationpose" "$release/gpu" \
+    --bind "$app/.foundationpose" "$repo/.foundationpose" \
+    --bind "$app/outputs" "$repo/outputs" \
+    --bind "$app/dual_arm_teleop" "$repo/dual_arm_teleop" \
+    --ro-bind "$app/config" "$repo/config" \
+    --chdir "$PWD" -- "$@"

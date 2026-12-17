@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -eo pipefail
+cd "$(dirname "$(realpath "$0")")/.."
+topcam_mode=
+if [[ "${1:-}" == topcam ]]; then
+    mode="${2:-}"
+    policy="${3-student}"
+    if [[ $# -gt 3 || ! "$mode" =~ ^(offline|check|preview|deploy)$ || ! "$policy" =~ ^(student|wide|04|06)$ ]]; then
+        echo '用法  scripts/student_right topcam offline|check|preview|deploy [student|wide|06|04]' >&2
+        exit 2
+    fi
+    if [[ -f topcam.sha256 ]]; then sha256sum -c --quiet topcam.sha256; fi
+    if [[ "$mode" == preview ]]; then exec scripts/student_right preview --topcam "$policy"; fi
+    # Validate the actual preview interpreter, assets and first inference before M.
+    scripts/student_right preview --topcam "$policy" --offline
+    if [[ "$mode" == offline ]]; then exit 0; fi
+    topcam_mode="$mode"
+fi
+if [[ "${1:-}" == deploy-mit ]]; then
+    # Fail before homing on an incomplete or mismatched candidate installation.
+    if [[ -f mit-student.sha256 ]]; then sha256sum -c --quiet mit-student.sha256; fi
+    echo "4f699899291f2c0c3fa66ae7b99548f4b845eb6ef2cfe08f3d80db55362ffb76  outputs/pose_student/mit_sysid_121443_v5/student.pt" | sha256sum -c --quiet
+fi
+# Keep ROS Jazzy's Python environment out of the GPU preview subprocess.
+if [[ "${1:-}" =~ ^(deploy|deploy-mit|topcam|bridge|start-pose|check-start-path)$ ]]; then
+    source dual_arm_teleop/config/local.env
+    unset PYTHONPATH PYTHONHOME VIRTUAL_ENV LD_LIBRARY_PATH
+    source /opt/ros/jazzy/setup.bash
+    source dual_arm_teleop/install/local_setup.bash
+    export PYTHONPATH="$PWD:$PWD/dual_arm_teleop/scripts:${PYTHONPATH:-}"
+    if [[ "$1" == deploy ]]; then exec /usr/bin/python3 scripts/student_deploy.py; fi
+    if [[ "$1" == deploy-mit ]]; then exec /usr/bin/python3 scripts/student_deploy.py --mit-sysid; fi
+    if [[ "$topcam_mode" == check ]]; then exec /usr/bin/python3 scripts/student_deploy.py --topcam "$policy" --check; fi
+    if [[ "$topcam_mode" == deploy ]]; then exec /usr/bin/python3 scripts/student_deploy.py --topcam "$policy"; fi
+    exec /usr/bin/python3 scripts/student_right_bridge.py "$1"
+fi
+[[ "${1:-}" == preview ]] || exit 2
+shift
+unset PYTHONPATH PYTHONHOME VIRTUAL_ENV LD_LIBRARY_PATH
+source dual_arm_teleop/config/local.env
+source .foundationpose/tools/preview_env.sh
+export CUDA_CACHE_DISABLE=1
+export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 OPENCV_FOR_THREADS_NUM=1
+export PYTHONPATH="$PWD:$PWD/.foundationpose/tools:$PWD/dual_arm_teleop/scripts:$PYTHONPATH"
+exec .foundationpose/preview-env/bin/python -m sim.piper_fast_grasp.student_right "$@"

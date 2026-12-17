@@ -1,0 +1,310 @@
+--- a/scripts/student_right
++++ b/scripts/student_right
+@@ -58,7 +58,12 @@
+ unset PYTHONPATH PYTHONHOME VIRTUAL_ENV LD_LIBRARY_PATH
+ source dual_arm_teleop/config/local.env
+ source .foundationpose/tools/preview_env.sh
++# All J revisions share the same virtual environment. Give Ninja canonical
++# input paths and a private build directory, independent of the release name.
++export CUDA_HOME="$(realpath "$CUDA_HOME")"
++export TORCH_EXTENSIONS_DIR="$(realpath "$TORCH_EXTENSIONS_DIR")/topcam-j"
++preview_env="$(realpath "$fp_dir/preview-env")"
+ export CUDA_CACHE_DISABLE=1
+ export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 OPENCV_FOR_THREADS_NUM=1
+ export PYTHONPATH="$PWD/runtime:$PWD:$PWD/.foundationpose/tools:$PWD/dual_arm_teleop/scripts:$PYTHONPATH"
+-exec .foundationpose/preview-env/bin/python -m sim.piper_fast_grasp.student_right "$@"
++exec "$preview_env/bin/python" -m sim.piper_fast_grasp.student_right "$@"
+--- a/scripts/student_deploy.py
++++ b/scripts/student_deploy.py
+@@ -1,6 +1,6 @@
+ """Run Student using the right follower already started by teleop."""
+ import argparse
+-from contextlib import contextmanager
++from contextlib import ExitStack, contextmanager
+ import fcntl
+ import os
+ from pathlib import Path
+@@ -27,17 +27,21 @@
+ 
+ 
+ @contextmanager
+-def preview_process(env):
++def preview_process(env, *, preload=False):
+     args = [LAUNCH, "preview", "--after-homing"]
+     if env.get("BRIAN_STUDENT_TOPCAM"):
+         args.extend(["--topcam", env["BRIAN_STUDENT_TOPCAM"]])
+     elif env.get("BRIAN_STUDENT_MIT") == "1":
+         args.append("--mit-sysid")
++    if preload:
++        args.append("--wait-run")
+     proc = subprocess.Popen(args, start_new_session=True,
+-                            stdin=subprocess.DEVNULL, env=env)
++                            stdin=subprocess.PIPE if preload else subprocess.DEVNULL, env=env)
+     try:
+         yield proc
+     finally:
++        if proc.stdin is not None and not proc.stdin.closed:
++            proc.stdin.close()
+         # The preview and its command bridge share this group. The follower
+         # belongs to teleop and is never included in cleanup.
+         for sig, grace in ((signal.SIGINT, 8), (signal.SIGTERM, 3), (signal.SIGKILL, 2)):
+@@ -164,14 +168,17 @@
+             raise ValueError(result.message)
+         return result.message
+ 
+-    def check_route():
++    preview = None
++
++    def check_route(*, warming=False):
++        if warming and preview is not None and preview.poll() is not None:
++            raise RuntimeError("FoundationPose 预加载进程已退出，请检查终端提示")
+         rclpy.spin_once(node, timeout_sec=.01)
+         if (mux_identity(node) != original_mux or selection[-1:] != [CMD]
+                 or node.count_publishers(NS + "/joint_states_compensated") != 1
+                 or node.count_subscribers(MUX + "/output") != 1):
+             raise RuntimeError("right follower 已退出、重启或已切换指令来源")
+ 
+-    homing = rclpy.create_node(f"student_right_homing_{os.getpid()}")
+     attempted = False
+     def connect():
+         nonlocal attempted
+@@ -184,7 +191,18 @@
+             raise
+         return connect_sender(homing, interface, expected_mux=original_mux, confirm_first=True, homing=True)
+ 
+-    try:
++    def release_route():
++        if attempted:
++            print(switch(False), flush=True)
++
++    with ExitStack() as children:
++        children.callback(release_route)
++        env = dict(os.environ, BRIAN_STUDENT_MUX_ID=original_mux, BRIAN_STUDENT_MIT=str(int(mit)),
++                   BRIAN_STUDENT_TOPCAM=topcam or "")
++        if topcam == "centered":
++            print("后台加载 FoundationPose，输入 RUN 前不打开相机。", flush=True)
++            preview = children.enter_context(preview_process(env, preload=True))
++        homing = rclpy.create_node(f"student_right_homing_{os.getpid()}")
+         try:
+             print("已连接 teleop 的 right follower。M 确认移动到训练起始姿态。", flush=True)
+             arrived = prepare_start(lambda: snapshot(interface),
+@@ -198,32 +216,35 @@
+         deadline = time.monotonic() + 1
+         while selection[-1:] != [CMD] and time.monotonic() < deadline:
+             rclpy.spin_once(node, timeout_sec=.05)
+-        check_route()
++        check_route(warming=True)
+         goal = training_goal(TOPCAM_SCENE) if topcam else training_goal()
+         check_home(snapshot(interface), goal, TRAINING_WIDTH)
+         fd = sys.stdin.fileno()
+         termios.tcflush(fd, termios.TCIFLUSH)
+         print("右臂到位并保持。输入 RUN 进入 Student，回车结束部署 > ", end="", flush=True)
+         while not select.select([fd], [], [], .15)[0]:
+-            check_route()
++            check_route(warming=True)
+             check_home(snapshot(interface), goal, TRAINING_WIDTH)
+         if sys.stdin.readline().strip().upper() != "RUN":
+             return
+-        check_route()
++        check_route(warming=True)
+         check_home(snapshot(interface), goal, TRAINING_WIDTH)
+         if topcam:
+             check_mit_follower(node, topcam=True)
+-        env = dict(os.environ, BRIAN_STUDENT_MUX_ID=original_mux, BRIAN_STUDENT_MIT=str(int(mit)),
+-                   BRIAN_STUDENT_TOPCAM=topcam or "")
+-        with preview_process(env) as preview:
+-            while preview.poll() is None:
+-                check_route()
+-                time.sleep(.1)
+-            if preview.returncode:
+-                raise RuntimeError("Student 预览已中断")
+-    finally:
+-        if attempted:
+-            print(switch(False), flush=True)
++        if preview is None:
++            preview = children.enter_context(preview_process(env))
++        else:
++            # Only this private pipe can release the child after operator
++            # confirmation, route, home, and follower checks have passed.
++            print("RUN 已确认，等待 FoundationPose 加载完成并打开相机。", flush=True)
++            preview.stdin.write(b"RUN\n")
++            preview.stdin.close()
++        while preview.poll() is None:
++            check_route()
++            time.sleep(.1)
++        if preview.returncode:
++            raise RuntimeError("Student 预览已中断")
++
+ 
+ 
+ def main():
+--- a/sim/piper_fast_grasp/student_right.py
++++ b/sim/piper_fast_grasp/student_right.py
+@@ -1,6 +1,7 @@
+ """Supervised physical deployment of the cube Student on Brian's right NERO."""
+ import argparse
+-from contextlib import ExitStack, contextmanager
++from contextlib import ExitStack, contextmanager, nullcontext
++import sys
+ from dataclasses import dataclass
+ import json
+ import logging
+@@ -203,7 +204,7 @@
+ 
+ class Vision:
+     def __init__(self, pipeline, scale, K, area, temp, *, check_mask=None, inputs_only=False, retry_tracking=False,
+-                 rectify=None, camera_feedback=None):
++                 rectify=None, camera_feedback=None, tracker=None):
+         self.pipeline, self.scale, self.K, self.area, self.temp = pipeline, scale, K, area, temp
+         self.frame = self.error = None
+         self.registering_since = None
+@@ -211,6 +212,7 @@
+         self.retry_tracking = retry_tracking
+         self.rectify = rectify
+         self.camera_feedback = camera_feedback
++        self.tracker = tracker
+         self.closed = threading.Event()
+         self.reacquire = threading.Event()
+ 
+@@ -224,7 +226,7 @@
+         self.thread.join()
+ 
+     def listen(self):
+-        tracker = previous = None
++        tracker, previous = self.tracker, None
+         validated_seed = last_tip = clock_source = None
+         number = registration = 0
+         try:
+@@ -275,7 +277,9 @@
+                                 try:
+                                     tracker = tracker or Tracker(DEFAULT_MESH, self.temp, tracking_iterations=1)
+                                     logging.disable(logging.INFO)
++                                    start = time.monotonic()
+                                     T = tracker.estimate_pose(image, depth, self.K, mask)
++                                    print(f"FoundationPose 配准 {time.monotonic()-start:.2f} s", flush=True)
+                                 finally:
+                                     self.registering_since = None
+                                 if not self.check_mask:
+@@ -334,7 +338,7 @@
+     return StudentTrial(trial.ctrl, trial.area, trial.rpc)
+ 
+ 
+-def run(check_mask=None, *, after_homing=False, mit=False, topcam=None, window=None):
++def run(check_mask=None, *, after_homing=False, mit=False, topcam=None, window=None, tracker=None):
+     binding = os.environ["NERO_RIGHT_FOLLOWER_CAN"]
+     if not binding.startswith("serial:"):
+         raise ValueError("右从臂需要 USB 序列号绑定")
+@@ -399,7 +403,7 @@
+         vision = stack.enter_context(Vision(pipeline, scale, K, area, temp, check_mask=check_mask,
+                                             rectify=camera.rectify if camera is not None else None,
+                                             camera_feedback=camera_feedback,
+-                                            retry_tracking=after_homing))
++                                            retry_tracking=after_homing, tracker=tracker))
+         trial = None
+         registration = 0
+         last_msg = ""
+@@ -545,7 +549,31 @@
+                     window.image = vis
+ 
+ 
+-def run_topcam(policy, *, offline=False, after_homing=False):
++@contextmanager
++def quiet_preload():
++    """Save Python and native startup logs until success, before any UI threads."""
++    sys.stdout.flush()
++    sys.stderr.flush()
++    with tempfile.TemporaryFile() as log:
++        try:
++            with ExitStack() as restore:
++                for fd in (1, 2):
++                    saved = os.dup(fd)
++                    restore.callback(os.close, saved)
++                    restore.callback(os.dup2, saved, fd)
++                    os.dup2(log.fileno(), fd)
++                try:
++                    yield
++                finally:
++                    sys.stdout.flush()
++                    sys.stderr.flush()
++        except Exception:
++            log.seek(0)
++            print(log.read().decode(errors="replace"), file=sys.stderr, flush=True)
++            raise
++
++
++def run_topcam(policy, *, offline=False, after_homing=False, wait_run=False):
+     from . import topcam_deploy
+     if after_homing and (offline or os.environ.get("BRIAN_STUDENT_TOPCAM") != policy
+                          or not os.environ.get("BRIAN_STUDENT_MUX_ID")):
+@@ -553,17 +581,38 @@
+     if policy != "centered":
+         raise ValueError("实验抓取仅支持居中工作区")
+     from . import legion_live
+-    bundle = legion_live.load(*topcam_deploy.load(policy, DEFAULT_MESH))
+-    checkpoint, ctrl, camera = bundle
+-    print(f"TopCam {policy}  {checkpoint.relative_to(ROOT)}  FoundationPose + 夹爪位移预测", flush=True)
+-    topcam_deploy.offline_check(ctrl, camera)
+-    if offline:
+-        return
+-    if not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
+-        raise ValueError("请在图形桌面的终端运行 TopCam")
++    if wait_run and (offline or not after_homing):
++        raise ValueError("预加载只用于 J 的回位会话")
++    with ExitStack() as stack:
++        tracker = None
++        started = time.monotonic()
++        # Avoid printing model diagnostics over the M and RUN prompts.
++        with quiet_preload() if wait_run else nullcontext():
++            bundle = legion_live.load(*topcam_deploy.load(policy, DEFAULT_MESH))
++            checkpoint, ctrl, camera = bundle
++            print(f"TopCam {policy}  {checkpoint.relative_to(ROOT)}  FoundationPose + 夹爪位移预测", flush=True)
++            topcam_deploy.offline_check(ctrl, camera)
++            if offline:
++                return
++            if wait_run:
++                temp = stack.enter_context(tempfile.TemporaryDirectory(prefix="brian-fp-"))
++                tracker = Tracker(DEFAULT_MESH, temp, tracking_iterations=1)
++                logging.disable(logging.INFO)
++        if wait_run:
++            elapsed = time.monotonic()-started
++            if sys.stdin.buffer.readline() != b"RUN\n":
++                return
++            print(f"FoundationPose 与策略已加载（导入后 {elapsed:.2f} s），启动相机。", flush=True)
++        if not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
++            raise ValueError("请在图形桌面的终端运行 TopCam")
++        preview_window(bundle, after_homing, tracker)
++
++
++def preview_window(bundle, after_homing, tracker):
++    from . import topcam_deploy
+     window = topcam_deploy.Window()
+     try:
+-        window.run(WINDOW, lambda: run(after_homing=after_homing, topcam=bundle, window=window))
++        window.run(WINDOW, lambda: run(after_homing=after_homing, topcam=bundle, window=window, tracker=tracker))
+     except Exception:
+         # The bridge MCAP only sees a disconnect if the preview worker fails.
+         # Save the original exception after the worker has released its resources.
+@@ -581,19 +630,21 @@
+ 
+ 
+ if __name__ == "__main__":
+-    import sys
+     parser = argparse.ArgumentParser(description=__doc__)
+     parser.add_argument("--check-mask", type=Path, help="只读检查：用指定轮廓初始化，打印一帧动作后退出")
+     parser.add_argument("--after-homing", action="store_true", help="目标跟踪就绪后自动连接本次部署驱动")
+     parser.add_argument("--mit-sysid", action="store_true", help="使用单独训练的 MIT Student")
+     parser.add_argument("--topcam", choices=("student", "centered", "wide", "04", "06"))
+     parser.add_argument("--offline", action="store_true")
++    parser.add_argument("--wait-run", action="store_true", help=argparse.SUPPRESS)
+     try:
+         args = parser.parse_args()
++        if args.wait_run and not args.topcam:
++            parser.error("--wait-run requires --topcam")
+         if args.topcam:
+             if args.mit_sysid or args.check_mask:
+                 parser.error("--topcam 不与旧场景参数混用")
+-            run_topcam(args.topcam, offline=args.offline, after_homing=args.after_homing)
++            run_topcam(args.topcam, offline=args.offline, after_homing=args.after_homing, wait_run=args.wait_run)
+         elif args.offline:
+             parser.error("--offline 需要 --topcam")
+         else:

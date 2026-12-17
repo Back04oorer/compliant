@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# The calibration UI uses 5090's native venv. Pen feedback starts Jazzy in its own child.
+set -eo pipefail
+cd "$(dirname "$(realpath "$0")")/../../camera_calibration"
+unset VIRTUAL_ENV LD_LIBRARY_PATH
+export PYTHONHOME=/usr
+export PYTHONPATH="$PWD:$PWD/.venv/lib/$(/opt/host-python -c 'import sys;print("python%d.%d"%sys.version_info[:2])')/site-packages"
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+options=()
+if [[ -n "${SSH_CONNECTION:-}" || -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
+    options+=(--no-browser)
+fi
+echo '5090 · TopCam · 彩色 640 × 480 · 30 FPS · 单目针孔 · A4 ChArUco 7 × 5（38/30 mm）'
+echo '请先关闭顶视预览。笔尖手眼标定读取现有右臂反馈。Ctrl+C 停止。'
+exec /opt/host-python .venv/bin/stereo-calibrate realsense --serial 947522072236 \
+    --output "$(dirname "$PWD")/data/calibration/top_rgb" "${options[@]}" "$@"
